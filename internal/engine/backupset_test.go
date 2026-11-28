@@ -37,6 +37,67 @@ func TestSelectionUpdatePreservesOtherPathsAndReadsBack(t *testing.T) {
 	}
 }
 
+// The engine drops an entry that only repeats what it inherits, so a deselected
+// top-level folder disappears from the stored list. That is a saved change.
+func TestSelectionCountsEngineDroppedDeselectionAsSaved(t *testing.T) {
+	stored := func(paths string) string {
+		return strings.Replace(setFixture, `{"path":"/storage/one","directory":true,"selected":true},{"path":"/storage/two","directory":true,"selected":true}`, paths, 1)
+	}
+	for _, tc := range []struct {
+		name     string
+		after    string
+		complete bool
+	}{
+		{"engine dropped the deselected folder", `{"path":"/storage/new","directory":true,"selected":true},{"path":"/storage/one","directory":true,"selected":true}`, true},
+		{"engine kept the folder selected", `{"path":"/storage/new","directory":true,"selected":true},{"path":"/storage/one","directory":true,"selected":true},{"path":"/storage/two","directory":true,"selected":true}`, false},
+		{"engine ignored the new folder", `{"path":"/storage/one","directory":true,"selected":true}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := setFixture
+			c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "PUT" {
+					raw, _ := io.ReadAll(r.Body)
+					if !strings.Contains(string(raw), `"/storage/two"`) {
+						t.Error("deselection was not sent", string(raw))
+					}
+					current = stored(tc.after)
+					return
+				}
+				io.WriteString(w, current)
+			})
+			c.SetToken("fixture")
+			result, err := c.ChangeSelection(context.Background(), "9007199254740993", []SelectionPath{
+				{Path: "/storage/two", Directory: true, Selected: false},
+				{Path: "/storage/new", Directory: true, Selected: true},
+			})
+			if err != nil || result.Complete != tc.complete || result.Applied["selection"] != tc.complete {
+				t.Fatal(result, err)
+			}
+		})
+	}
+}
+
+func TestEffectiveSelectionMatchesEngineInheritance(t *testing.T) {
+	got := effectiveSelection([]SelectionPath{
+		{Path: "/storage", Directory: true, Selected: true},
+		{Path: "/storage/keep", Directory: true, Selected: true},        // repeats its parent
+		{Path: "/storage/skip", Directory: true, Selected: false},       // differs from its parent
+		{Path: "/storage/skip/inner", Directory: true, Selected: false}, // repeats "skip"
+		{Path: "/storage/skip/back", Directory: true, Selected: true},   // differs from "skip"
+		{Path: "/gone", Directory: true, Selected: false},               // nothing above it is selected
+		{Path: "/storagex/file", Directory: false, Selected: true},      // "/storage" is not its parent
+	})
+	want := []string{"/storage", "/storage/skip", "/storage/skip/back", "/storagex/file"}
+	if len(got) != len(want) {
+		t.Fatal(got)
+	}
+	for _, path := range want {
+		if _, ok := got[path]; !ok {
+			t.Fatal("missing", path, got)
+		}
+	}
+}
+
 func TestLockedSelectionAndDefaultSetDeletionNeverWrite(t *testing.T) {
 	writes := 0
 	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {

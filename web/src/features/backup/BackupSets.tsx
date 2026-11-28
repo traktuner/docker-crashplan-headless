@@ -397,6 +397,7 @@ function SourceSelection({
   const [parent, setParent] = useState('')
   const [offset, setOffset] = useState(0)
   const [draft, setDraft] = useState<Record<string, SelectionPath>>({})
+  const [confirmDialog, ask] = useConfirm()
   const query = useQuery({
     queryKey: ['source-browser', set.id, parent, offset],
     queryFn: () => api.browseSource(set.id, parent, offset),
@@ -425,6 +426,31 @@ function SourceSelection({
   }
   const changes = Object.keys(draft).length
   const explicit = set.paths ?? []
+  // A draft entry exists only while it differs from what CrashPlan reports, so
+  // every unchecked entry removes a path that is backed up now.
+  const removed = Object.values(draft).filter((p) => !p.selected).map((p) => p.path)
+  async function submit() {
+    if (
+      removed.length > 0 &&
+      !(await ask({
+        title: 'Delete files from backup?',
+        message: (
+          <>
+            <p>
+              Unchecking {removed.length === 1 ? <code>{removed[0]}</code> : plural(removed.length, 'path')}{' '}
+              deletes those files and all their versions from this backup set's destinations right
+              away. New versions are not backed up.
+            </p>
+            <p>Deleted files cannot be restored.</p>
+          </>
+        ),
+        confirm: 'Delete from backup',
+        destructive: true,
+      }))
+    )
+      return
+    save.mutate()
+  }
   useEffect(() => onDirty(changes > 0), [changes > 0]) // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="set-editor">
@@ -484,16 +510,16 @@ function SourceSelection({
                       type="checkbox"
                       disabled={set.pathsLocked || excluded || save.isPending}
                       checked={draft[item.path]?.selected ?? item.selectionCode === 'SELECTED'}
-                      onChange={(e) =>
-                        setDraft((old) => ({
-                          ...old,
-                          [item.path]: {
-                            path: item.path,
-                            directory: item.directory,
-                            selected: e.target.checked,
-                          },
-                        }))
-                      }
+                      onChange={(e) => {
+                        const selected = e.target.checked
+                        setDraft((old) => {
+                          const next = { ...old }
+                          // Checking a box back to its saved state is no change.
+                          if (selected === (item.selectionCode === 'SELECTED')) delete next[item.path]
+                          else next[item.path] = { path: item.path, directory: item.directory, selected }
+                          return next
+                        })
+                      }}
                     />
                     </label>
                     {item.directory ? (
@@ -571,8 +597,9 @@ function SourceSelection({
         saveLabel="Save selection"
         revertLabel="Discard"
         onRevert={() => setDraft({})}
-        onSave={() => save.mutate()}
+        onSave={() => void submit()}
       />
+      {confirmDialog}
       <ErrorNotice error={save.error} />
       <Result result={save.data} />
       {explicit.length > 0 && (
