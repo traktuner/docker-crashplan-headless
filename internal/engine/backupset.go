@@ -349,20 +349,55 @@ func (c *Client) ChangeSelection(ctx context.Context, id string, changes []Selec
 	if err != nil {
 		return SetResult{}, err
 	}
-	wanted := map[string]SelectionPath{}
+	sent := make([]SelectionPath, 0, len(paths))
 	for _, entry := range paths {
 		raw, _ := json.Marshal(entry)
 		var p SelectionPath
 		json.Unmarshal(raw, &p)
-		wanted[p.Path] = p
+		sent = append(sent, p)
 	}
-	ok := len(after.Paths) == len(wanted)
-	for _, p := range after.Paths {
-		if want, found := wanted[p.Path]; !found || want != p {
+	wanted, stored := effectiveSelection(sent), effectiveSelection(after.Paths)
+	ok := len(stored) == len(wanted)
+	for path, p := range stored {
+		if want, found := wanted[path]; !found || want != p {
 			ok = false
 		}
 	}
 	return SetResult{Set: after, Complete: ok, Applied: map[string]bool{"selection": ok}}, nil
+}
+
+// effectiveSelection keeps only the entries the engine itself keeps. Its
+// PathSet stores a path only when the path's selection differs from the one it
+// inherits from the nearest enclosing folder entry, and a path with no
+// enclosing entry inherits "not selected". So a deselected path outside every
+// selected folder, such as a missing top-level folder, is dropped on save.
+// Comparing what was sent with what was stored entry by entry would report
+// that drop as a failed save.
+func effectiveSelection(paths []SelectionPath) map[string]SelectionPath {
+	byPath := make(map[string]SelectionPath, len(paths))
+	for _, p := range paths {
+		byPath[p.Path] = p
+	}
+	kept := make(map[string]SelectionPath, len(paths))
+	for _, p := range paths {
+		if !filepath.IsAbs(p.Path) {
+			// Path variables such as a user home stay as the engine stores them.
+			kept[p.Path] = p
+			continue
+		}
+		inherited := false
+		for parent := p.Path; parent != "/"; {
+			parent = filepath.Dir(parent)
+			if e, ok := byPath[parent]; ok && e.Directory {
+				inherited = e.Selected
+				break
+			}
+		}
+		if p.Selected != inherited {
+			kept[p.Path] = p
+		}
+	}
+	return kept
 }
 func (c *Client) CreateBackupSet(ctx context.Context, name string) (BackupSet, error) {
 	ctx = c.operationContext(ctx)
