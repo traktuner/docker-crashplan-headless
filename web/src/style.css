@@ -443,6 +443,11 @@ kbd,
   max-width: 100%;
   overflow-x: auto;
 }
+/* Tab bars wrap onto more lines instead of hiding tabs, so every tab stays visible. */
+.segmented.tabs {
+  flex-wrap: wrap;
+  overflow-x: visible;
+}
 .segmented button {
   min-height: 28px;
   padding: 0 12px;
@@ -1984,6 +1989,10 @@ html {
   .section-head > .button-row:has(.segmented) {
     flex: 1 1 100%;
     margin-left: 0;
+  }
+  .segmented.tabs button {
+    flex: 1 1 auto;
+    white-space: nowrap;
   }
 }
 @media (max-width: 720px) {

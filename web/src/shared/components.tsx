@@ -11,6 +11,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { APIError } from './api'
+import { collapsesToMenu } from './segmented'
 
 export function message(error: unknown) {
   return error instanceof APIError
@@ -233,9 +234,7 @@ export function Segmented<T extends string>({
   tabs?: boolean
   marked?: readonly T[]
 }) {
-  // Short labels still fit a phone; longer sets of four or more do not.
-  const collapsible =
-    options.length >= 4 && options.reduce((n, o) => n + o.label.length, 0) > 24
+  const collapsible = collapsesToMenu(options, !!tabs)
   const move = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!tabs) return
     const index = options.findIndex((o) => o.value === value)
@@ -258,7 +257,7 @@ export function Segmented<T extends string>({
   return (
     <>
       <div
-        className={'segmented' + (collapsible ? ' collapsible' : '')}
+        className={'segmented' + (collapsible ? ' collapsible' : '') + (tabs ? ' tabs' : '')}
         role={tabs ? 'tablist' : 'group'}
         aria-label={label}
         onKeyDown={move}
