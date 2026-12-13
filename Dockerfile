@@ -79,6 +79,8 @@ RUN set -eux; \
     CPH_PATCHES=none java -Xverify:all -javaagent:/cph-agent.jar -cp "/agent/test-out:/crashplan/lib/*" cph.ReduceResumeTest --agent; \
     java -cp "/agent/test-out:/crashplan/lib/*" cph.BlockRolloverTest; \
     CPH_PATCHES=none java -Xverify:all -javaagent:/cph-agent.jar -cp "/agent/test-out:/crashplan/lib/*" cph.BlockRolloverTest --agent; \
+    java -cp "/agent/test-out:/crashplan/lib/*" cph.CloudNoRollingTest; \
+    CPH_PATCHES=none java -Xverify:all -javaagent:/cph-agent.jar -cp "/agent/test-out:/crashplan/lib/*" cph.CloudNoRollingTest --agent; \
     CPH_CONTROL=1 CPH_DIAG_INTERVAL_SECONDS=1 CPH_PATCHES=no-file-watcher,no-watcher-walk \
     java -javaagent:/cph-agent.jar -cp /agent/test-out cph.ProductionAgentTest
 
