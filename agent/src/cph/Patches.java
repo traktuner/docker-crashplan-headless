@@ -214,6 +214,23 @@ public final class Patches {
                 }
             })));
 
+        // 12.1.1 hard-codes FULL deduplication in BackupHandlerSaveFileHelper,
+        // so rolling deduplication runs for every file whatever the backup set
+        // says. Rolling checks a weak checksum at every byte offset and computes
+        // an MD5 over a whole block on each weak hit. With hundreds of millions
+        // of known blocks a few percent of all offsets hit, which keeps one
+        // backup thread at a full core and the upload at tens of kB/s. For a
+        // server destination this answers "no rolling", the native path for
+        // cloud files of 1 GB and more: blocks are still looked up at their
+        // own offsets, so data the destination already holds is not sent again.
+        register(new Patch("cloud-no-rolling", "no byte-wise rolling deduplication towards a server destination",
+            "com/code42/backup/handler/BackupHandlerUtilities", "isRollingEnabled",
+            "(ZZLcom/code42/backup/DataDeDuplication;JJZJZ)Z",
+            cb -> {
+                var keep = cb.newLabel();
+                cb.iload(0).ifeq(keep).iconst_0().ireturn().labelBinding(keep);
+            }, true));
+
         // All inotify watches of both backup engines (V1 BackupSetsManager and
         // V3 FileActivityService) go through InotifyManager.watch(File). Reporting
         // success without calling inotify_add_watch leaves the kernel without any
