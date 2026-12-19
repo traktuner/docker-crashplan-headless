@@ -81,13 +81,13 @@ type SetProgress struct {
 	ScheduledBytes string `json:"scheduledBytes"`
 	// InFlightBytes is the done part of the file being sent or analyzed.
 	InFlightBytes string `json:"inFlightBytes"`
-	// Percent is the stock completion (0..100, two decimals) or -1 when unknown.
 	// TodoFilesPerSecond and TodoBytesPerSecond say how fast the todo shrank
 	// over the last readings (about two minutes). They are omitted until cphd
 	// has seen the set for 20 seconds. Unlike the engine rate they also show
 	// progress while files only get metadata versions.
-	TodoFilesPerSecond string  `json:"todoFilesPerSecond,omitempty"`
-	TodoBytesPerSecond string  `json:"todoBytesPerSecond,omitempty"`
+	TodoFilesPerSecond string `json:"todoFilesPerSecond,omitempty"`
+	TodoBytesPerSecond string `json:"todoBytesPerSecond,omitempty"`
+	// Percent is the stock completion (0..100, two decimals) or -1 when unknown.
 	Percent            float64 `json:"percent"`
 	Complete           bool    `json:"complete"`
 	CheckingForDeletes bool    `json:"checkingForDeletes"`
@@ -111,6 +111,10 @@ func (c *Client) BackupProgress(ctx context.Context) ([]DestinationProgress, err
 	revision := c.SessionRevision()
 	if c.progressRev == revision && time.Since(c.progressAt) < progressFresh && (c.progressCache != nil || c.progressErr != nil) {
 		return c.progressCache, c.progressErr
+	}
+	if c.progressRev != revision {
+		// A new engine session (restart, sign-in) starts a new todo history.
+		c.todoSamples = nil
 	}
 	out, err := c.readProgress(ctx, revision)
 	if err == nil {

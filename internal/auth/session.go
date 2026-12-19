@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -427,6 +428,7 @@ func (m *Manager) LoginRemember(ctx context.Context, peer, username, password st
 	if len(password) > 65536 || len(username) > 256 || len(peer) > 256 {
 		return Session{}, ErrUnauthorized
 	}
+	peer = peerKey(peer)
 	m.mu.Lock()
 	now := m.now()
 	for key, bucket := range m.buckets {
@@ -649,12 +651,28 @@ func (m *Manager) CookieFor(session Session, r *http.Request) *http.Cookie {
 	return cookie
 }
 
+// peerKey is the throttling key of a client address. An IPv6 client usually
+// owns a whole /64, so all of it counts as one peer; IPv4 addresses and
+// anything that does not parse are used as they are.
+func peerKey(peer string) string {
+	address, err := netip.ParseAddr(peer)
+	if err != nil || !address.Is6() || address.Is4In6() {
+		return peer
+	}
+	prefix, err := address.WithZone("").Prefix(64)
+	if err != nil {
+		return peer
+	}
+	return prefix.String()
+}
+
 // maxInflightPerPeer is how many sign-in requests one peer may have open.
 const maxInflightPerPeer = 2
 
 // AdmitLogin takes a sign-in slot for peer, or answers ErrRateLimited when
 // that peer already has its share open or every slot is taken.
 func (m *Manager) AdmitLogin(peer string) (func(), error) {
+	peer = peerKey(peer)
 	m.mu.Lock()
 	if m.inflight[peer] >= maxInflightPerPeer {
 		m.mu.Unlock()

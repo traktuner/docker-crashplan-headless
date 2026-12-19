@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: promote
+  cancel-in-progress: false
+
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/docker-crashplan-headless
 
@@ -35,6 +39,13 @@ jobs:
             exit 1
           fi
           echo "base=${BASH_REMATCH[1]}" >>"$GITHUB_OUTPUT"
+
+      - name: Check the GitHub release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: gh release view "v$VERSION" --json tagName >/dev/null
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

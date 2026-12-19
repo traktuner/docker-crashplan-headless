@@ -81,6 +81,7 @@ RUN set -eux; \
     CPH_PATCHES=none java -Xverify:all -javaagent:/cph-agent.jar -cp "/agent/test-out:/crashplan/lib/*" cph.BlockRolloverTest --agent; \
     java -cp "/agent/test-out:/crashplan/lib/*" cph.CloudNoRollingTest; \
     CPH_PATCHES=none java -Xverify:all -javaagent:/cph-agent.jar -cp "/agent/test-out:/crashplan/lib/*" cph.CloudNoRollingTest --agent; \
+    CPH_PATCHES=none CPH_DISABLE_PATCHES=none java -Xverify:all -javaagent:/cph-agent.jar -cp "/agent/test-out:/crashplan/lib/*" cph.CloudNoRollingTest --agent; \
     CPH_PATCHES=none CPH_DISABLE_PATCHES=cloud-no-rolling java -Xverify:all -javaagent:/cph-agent.jar -cp "/agent/test-out:/crashplan/lib/*" cph.CloudNoRollingTest; \
     if CPH_PATCHES=none CPH_DISABLE_PATCHES=block-rollover java -javaagent:/cph-agent.jar -cp "/agent/test-out:/crashplan/lib/*" cph.ProductionAgentTest >/tmp/neg.log 2>&1; then \
         echo "FAIL: a required patch could be disabled"; exit 1; fi; \

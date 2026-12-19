@@ -149,7 +149,7 @@ The defaults return unused memory to the host. Change them only for a measured r
 
 Give the container a memory limit above the heap, with room for native memory.
 The launcher warns in the console log when the container limit leaves less than 2 GiB above the heap.
-The engine exits on a Java `OutOfMemoryError` (`-XX:+ExitOnOutOfMemoryError`) instead of running on with dead backup threads. The control daemon starts it again after 10 s, then 20, 40, 80 and 160 s; a run longer than 10 minutes resets the count. If it exits again after five restarts in a row, the container stops and its restart policy takes over. `CPH_EXTRA_JAVA_OPTS` can override each of these flags.
+The engine exits on a Java `OutOfMemoryError` (`-XX:+ExitOnOutOfMemoryError`) instead of running on with dead backup threads. The control daemon starts it again after 10 s, then 20, 40, 80 and 160 s; a run longer than 10 minutes resets the count. If it exits again after five restarts in a row, or a restart fails within 30 s (a start that cannot work, such as a bad JVM option), the container stops and its restart policy takes over. A restart request ends the wait early. `CPH_EXTRA_JAVA_OPTS` can override each of these flags.
 The saved heap is the first `-Xmx<size>` in `/config/conf/jvm_args`; lines starting with `#` are skipped.
 The control daemon sets a soft Go memory target of 64 MiB unless `GOMEMLIMIT` is set.
 

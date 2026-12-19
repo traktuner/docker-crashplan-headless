@@ -54,7 +54,7 @@ public final class Agent {
     /** The patches to apply: the optional selection, every required patch and the defaults not disabled. */
     static List<Patches.Patch> resolve(String optional, String disabled) {
         var off = new java.util.HashSet<String>();
-        if (disabled != null) {
+        if (disabled != null && !disabled.isBlank() && !disabled.trim().equalsIgnoreCase("none")) {
             for (String raw : disabled.split(",")) {
                 String name = raw.trim();
                 if (name.isEmpty()) continue;

@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -217,11 +218,37 @@ func TestLoginFloodFromOnePeerDoesNotBlockAnother(t *testing.T) {
 	if !limited {
 		t.Fatal("the flooding peer was never rate limited")
 	}
-	start := time.Now()
+	m.mu.Lock()
+	own := m.buckets["192.0.2.7"]
+	m.mu.Unlock()
+	if own.nextHash.After(time.Now().Add(time.Second)) {
+		t.Fatal("another peer's queue delays the operator")
+	}
 	if _, err := m.LoginFrom(context.Background(), "192.0.2.7", "operator", "fixture-password-12345"); err != nil {
 		t.Fatalf("operator sign-in failed during another peer's flood: %v", err)
 	}
-	if time.Since(start) > 2*time.Second {
-		t.Fatal("operator sign-in waited for the other peer's queue")
+}
+
+func TestIPv6PeersShareTheir64(t *testing.T) {
+	if peerKey("2001:db8:1:2::a") != peerKey("2001:db8:1:2:ffff::1") {
+		t.Fatal("addresses of one /64 are separate peers")
+	}
+	if peerKey("2001:db8:1:2::a") == peerKey("2001:db8:1:3::a") {
+		t.Fatal("different /64 networks share a peer")
+	}
+	if peerKey("192.0.2.7") != "192.0.2.7" || peerKey("not-an-address") != "not-an-address" {
+		t.Fatal("IPv4 or unparsable peers changed")
+	}
+	m, err := New("operator", "fixture-password-12345", "https://backup.fixture.invalid", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < maxInflightPerPeer; i++ {
+		if _, err := m.AdmitLogin(fmt.Sprintf("2001:db8:1:2::%x", i+1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.AdmitLogin("2001:db8:1:2::ff"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("a third address of the same /64 was admitted: %v", err)
 	}
 }
