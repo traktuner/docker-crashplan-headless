@@ -88,7 +88,9 @@ function connection(d: DestinationProgress) {
   return undefined
 }
 
-function DestinationRow({ d, device }: { d: DestinationProgress; device?: Device }) {
+// CrashPlan has one reconnect command for all destinations; with several, the
+// button says so.
+function DestinationRow({ d, device, several }: { d: DestinationProgress; device?: Device; several?: boolean }) {
   const client = useQueryClient()
   const reconnect = useMutation({
     mutationFn: () => api.reconnectDestination(d.targetId),
@@ -117,7 +119,7 @@ function DestinationRow({ d, device }: { d: DestinationProgress; device?: Device
       >
         {d.connected === false && (
           <button className="btn btn-sm" disabled={reconnect.isPending} onClick={() => reconnect.mutate()}>
-            {reconnect.isPending ? 'Reconnecting…' : 'Reconnect'}
+            {reconnect.isPending ? 'Reconnecting…' : several ? 'Reconnect all' : 'Reconnect'}
           </button>
         )}
       </Row>
@@ -153,7 +155,8 @@ function Alerts({ alerts, progress }: { alerts: Alert[]; progress: DestinationPr
     mutationFn: async (action: NonNullable<Alert['action']>) => {
       if (action === 'resume') await api.backupControl('resume', {})
       else if (action === 'retry') await api.runBackup({})
-      else for (const d of offline) await api.reconnectDestination(d.targetId)
+      // One reconnect command reaches every destination.
+      else if (offline[0]) await api.reconnectDestination(offline[0].targetId)
     },
     onSettled: () => {
       for (const key of ['alerts', 'backup-progress', 'backup-summary'])
@@ -277,7 +280,7 @@ export function Activity({ signedIn }: { signedIn: boolean | undefined }) {
       {destinations.length > 0 && (
         <Section title="Destinations">
           {destinations.map((d) => (
-            <DestinationRow key={d.targetId} d={d} device={devices.data?.find((x) => String(x.id) === String(d.targetId))} />
+            <DestinationRow key={d.targetId} d={d} several={destinations.length > 1} device={devices.data?.find((x) => String(x.id) === String(d.targetId))} />
           ))}
         </Section>
       )}

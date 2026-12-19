@@ -142,3 +142,25 @@ test('destination not-ready reasons follow the stock status line', () => {
     assert.equal(status([dest({ sets: [backingUp], notReadyCode: code })]).tone, 'warn', code)
   }
 })
+
+test('a backup at 10 MB/s or more keeps its rate, and the todo shrink rate drives the estimate', () => {
+  const busy = dest({
+    backingUp: true,
+    completedRateBytesPerSecond: '912345670',
+    sets: [set({ remainingFiles: '86909', remainingBytes: '27532995963326', sendingPath: '/storage/a.mov' })],
+  })
+  const plain = status([busy])
+  assert.equal(plain.kind, 'backup')
+  assert.match(plain.rate!, /^912(\.\d)? MB\/s$/)
+  assert.doesNotMatch(plain.progress!.text, /clearing/)
+
+  const shrinking = dest({
+    backingUp: true,
+    completedRateBytesPerSecond: '3250000',
+    sets: [set({ remainingFiles: '86909', remainingBytes: '27532995963326', sendingPath: '/storage/a.mov', todoFilesPerSecond: '3', todoBytesPerSecond: '800000000' })],
+  })
+  const s = status([shrinking])
+  assert.match(s.progress!.text, / · clearing 800 MB\/s, 3 files\/s$/)
+  assert.match(s.detail, /^About .+ remaining$/)
+  assert.match(s.detail, /9 hours|10 hours|9h|10h/)
+})

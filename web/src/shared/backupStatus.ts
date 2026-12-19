@@ -169,6 +169,15 @@ export function progressText(set: SetProgress): string {
   return share ? `${share} · ${left}` : left
 }
 
+/** " · clearing 800 MB/s, 3 files/s" while the todo shrinks; empty otherwise. */
+export function shrinkText(set: SetProgress): string {
+  const files = big(set.todoFilesPerSecond ?? '0')
+  const bytesPerSecond = big(set.todoBytesPerSecond ?? '0')
+  if (files <= 0n && bytesPerSecond <= 0n) return ''
+  const parts = [bytesPerSecond > 0n ? rate(bytesPerSecond.toString()) : '', files > 0n ? `${compactCount(files.toString())} files/s` : '']
+  return ' · clearing ' + parts.filter(Boolean).join(', ')
+}
+
 /** No scan result yet: progress cannot be judged. */
 function noStats(set: SetProgress) {
   return completion(set) === undefined && selectionBytes(set) <= 0n && big(set.remainingBytes) <= 0n && big(set.remainingFiles) <= 0n
@@ -318,7 +327,11 @@ function setCandidates(d: DestinationProgress, s: SetProgress, now: number): Can
       },
     })
   if (sending) {
-    const speed = big(d.completedRateBytesPerSecond)
+    // The todo shrink rate also covers files that only get a metadata
+    // version or are fully deduplicated, so it predicts the end better than
+    // the engine rate. Without enough history the engine rate is used.
+    const shrink = big(s.todoBytesPerSecond ?? '0')
+    const speed = shrink >= minEtaRate ? shrink : big(d.completedRateBytesPerSecond)
     const remaining = big(s.remainingBytes)
     const eta = speed >= minEtaRate && remaining > 0n ? duration(((remaining / speed) * 1000n).toString()) : undefined
     out.push({
@@ -333,7 +346,7 @@ function setCandidates(d: DestinationProgress, s: SetProgress, now: number): Can
         currentFile: s.sendingPath,
         rate: rate(d.completedRateBytesPerSecond),
         actions: { run: false, pause: true, resume: false },
-        progress: { value, text: progressText(s) },
+        progress: { value, text: progressText(s) + shrinkText(s) },
       },
     })
   }
@@ -453,7 +466,7 @@ export function backupStatus(input: {
       ...base,
       kind: 'sign-in',
       title: 'Sign in to CrashPlan',
-      detail: 'Backups resume after you sign in to your CrashPlan account.',
+      detail: 'The controls need your CrashPlan sign-in. An engine that was already signed in, for example after moving /config, keeps backing up in the meantime.',
       tone: 'warn',
     }
   const read = input.progress
