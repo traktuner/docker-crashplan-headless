@@ -147,19 +147,19 @@ func (s *Server) handler(local bool) http.Handler {
 				writeError(w, err)
 				return
 			}
-			release, err := login.AdmitLogin()
-			if err != nil {
-				outcome = errorCode(err)
-				writeError(w, err)
-				return
-			}
-			defer release()
 			peer, splitErr := auth.ClientIP(r, s.options.TrustedProxies)
 			if splitErr != nil {
 				outcome = "CLIENT_ADDRESS_REJECTED"
 				writeError(w, auth.ErrUnauthorized)
 				return
 			}
+			release, err := login.AdmitLogin(peer)
+			if err != nil {
+				outcome = errorCode(err)
+				writeError(w, err)
+				return
+			}
+			defer release()
 			session, err := login.LoginRemember(r.Context(), peer, in.Username, in.Password, in.Remember)
 			if errors.Is(err, auth.ErrUnauthorized) {
 				// Say plainly that the entered credentials were wrong; this is the

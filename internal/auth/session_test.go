@@ -172,3 +172,56 @@ func TestRejectsWeakPasswordAndNonCanonicalOrigins(t *testing.T) {
 		t.Fatal("weak web password accepted")
 	}
 }
+
+// A flood of sign-ins from one peer must not block another peer.
+func TestLoginFloodFromOnePeerDoesNotBlockAnother(t *testing.T) {
+	m, err := New("operator", "fixture-password-12345", "https://backup.fixture.invalid", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var releases []func()
+	for i := 0; i < maxInflightPerPeer; i++ {
+		release, err := m.AdmitLogin("192.0.2.66")
+		if err != nil {
+			t.Fatal(err)
+		}
+		releases = append(releases, release)
+	}
+	if _, err := m.AdmitLogin("192.0.2.66"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("a third open request from one peer was admitted: %v", err)
+	}
+	release, err := m.AdmitLogin("192.0.2.7")
+	if err != nil {
+		t.Fatalf("another peer was blocked: %v", err)
+	}
+	release()
+	for _, r := range releases {
+		r()
+		r() // a second release is a no-op
+	}
+	if len(m.inflight) != 0 {
+		t.Fatalf("open requests not released: %v", m.inflight)
+	}
+	// Fill the flooding peer's hashing queue past its limit.
+	limited := false
+	for i := 0; i < 40 && !limited; i++ {
+		m.mu.Lock()
+		b := m.buckets["192.0.2.66"]
+		b.window = time.Now()
+		b.nextHash = time.Now().Add(3 * time.Second)
+		m.buckets["192.0.2.66"] = b
+		m.mu.Unlock()
+		_, err := m.LoginFrom(context.Background(), "192.0.2.66", "operator", "wrong")
+		limited = errors.Is(err, ErrRateLimited)
+	}
+	if !limited {
+		t.Fatal("the flooding peer was never rate limited")
+	}
+	start := time.Now()
+	if _, err := m.LoginFrom(context.Background(), "192.0.2.7", "operator", "fixture-password-12345"); err != nil {
+		t.Fatalf("operator sign-in failed during another peer's flood: %v", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("operator sign-in waited for the other peer's queue")
+	}
+}
