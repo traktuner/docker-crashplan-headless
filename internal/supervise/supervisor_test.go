@@ -205,3 +205,66 @@ func TestHungSourceCheckHasADeadlineAndRunsOnce(t *testing.T) {
 	close(gate.release)
 	waitFor(t, "released check result not delivered", func() bool { return s.Check() == nil })
 }
+
+func TestCrashedEngineIsRestartedThenGivesUp(t *testing.T) {
+	if os.Getenv("CPH_TEST_CHILD") == "crash" {
+		os.Exit(3)
+	}
+	gate := &testGate{}
+	gate.ready.Store(true)
+	s, err := New(Options{Command: []string{os.Args[0], "-test.run=TestCrashedEngineIsRestartedThenGivesUp"}, Environment: append(os.Environ(), "CPH_TEST_CHILD=crash"), Sources: gate,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), SourceInterval: 10 * time.Millisecond, StopGrace: time.Second,
+		CrashRestarts: 2, CrashBackoff: time.Millisecond, CrashStable: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Run(context.Background()) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrEngineExit) {
+			t.Fatalf("want ErrEngineExit, got %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("crash loop did not end")
+	}
+	if got := s.Snapshot().Generation; got != 3 {
+		t.Fatalf("want 1 start and 2 restarts, got %d starts", got)
+	}
+	if code := s.Snapshot().ExitCode; code == nil || *code != 3 {
+		t.Fatalf("exit code not kept: %v", code)
+	}
+}
+
+func TestStopDuringCrashBackoffEndsCleanly(t *testing.T) {
+	if os.Getenv("CPH_TEST_CHILD") == "crash-once" {
+		os.Exit(4)
+	}
+	gate := &testGate{}
+	gate.ready.Store(true)
+	s, err := New(Options{Command: []string{os.Args[0], "-test.run=TestStopDuringCrashBackoffEndsCleanly"}, Environment: append(os.Environ(), "CPH_TEST_CHILD=crash-once"), Sources: gate,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), SourceInterval: 10 * time.Millisecond, StopGrace: time.Second,
+		CrashBackoff: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for s.Snapshot().Status != "failed" && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("stop during backoff: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop during backoff hung")
+	}
+	if s.Snapshot().Status != "stopped" {
+		t.Fatalf("status %q", s.Snapshot().Status)
+	}
+}

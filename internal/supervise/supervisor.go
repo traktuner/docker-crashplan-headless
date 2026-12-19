@@ -40,6 +40,13 @@ type Options struct {
 	Generations    Generations
 	Failures       <-chan error
 	Stdout, Stderr io.Writer
+	// CrashRestarts is how many times in a row an engine that exited on its
+	// own is started again before cphd gives up (default 5). A run longer
+	// than CrashStable (default 10 min) resets the count. The wait before a
+	// restart starts at CrashBackoff (default 10 s) and doubles each time.
+	CrashRestarts int
+	CrashBackoff  time.Duration
+	CrashStable   time.Duration
 }
 type State struct {
 	Status     string `json:"status"`
@@ -75,7 +82,17 @@ func New(options Options) (*Supervisor, error) {
 	if options.SourceFailures == 0 {
 		options.SourceFailures = 3
 	}
-	if options.SourceInterval < time.Millisecond || options.StopGrace < time.Millisecond || options.SourceTimeout < time.Millisecond || options.SourceFailures < 1 {
+	if options.CrashRestarts == 0 {
+		options.CrashRestarts = 5
+	}
+	if options.CrashBackoff == 0 {
+		options.CrashBackoff = 10 * time.Second
+	}
+	if options.CrashStable == 0 {
+		options.CrashStable = 10 * time.Minute
+	}
+	if options.SourceInterval < time.Millisecond || options.StopGrace < time.Millisecond || options.SourceTimeout < time.Millisecond || options.SourceFailures < 1 ||
+		options.CrashRestarts < 0 || options.CrashBackoff < 0 || options.CrashStable < 0 {
 		return nil, ErrConfiguration
 	}
 	if options.Logger == nil {
@@ -171,6 +188,7 @@ func (s *Supervisor) stop(cmd *exec.Cmd, exit <-chan error) error {
 func (s *Supervisor) Run(ctx context.Context) error {
 	ticker := time.NewTicker(s.options.SourceInterval)
 	defer ticker.Stop()
+	crashes := 0
 	for {
 		lastSourceReason := ""
 		for sourceErr := s.Check(); sourceErr != nil; sourceErr = s.Check() {
@@ -226,6 +244,7 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		s.options.Logger.Info("engine_started", "generation", s.Snapshot().Generation)
 		exit := make(chan error, 1)
 		go func() { exit <- cmd.Wait() }()
+		started := time.Now()
 		restarting := false
 		ambiguous := 0
 	inner:
@@ -290,7 +309,25 @@ func (s *Supervisor) Run(ctx context.Context) error {
 				}
 				s.update("failed", 0, &code)
 				s.options.Logger.Error("engine_exited", "exit_code", code)
-				return ErrEngineExit
+				if time.Since(started) >= s.options.CrashStable {
+					crashes = 0
+				}
+				crashes++
+				if crashes > s.options.CrashRestarts {
+					s.options.Logger.Error("engine_restart_limit", "restarts", s.options.CrashRestarts)
+					return ErrEngineExit
+				}
+				wait := s.options.CrashBackoff << (crashes - 1)
+				s.options.Logger.Warn("engine_restart_after_exit", "attempt", crashes, "limit", s.options.CrashRestarts, "wait_s", int(wait/time.Second))
+				timer := time.NewTimer(wait)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					s.update("stopped", 0, nil)
+					return nil
+				case <-timer.C:
+				}
+				break inner
 			}
 		}
 		s.update("waiting_source", 0, nil)
