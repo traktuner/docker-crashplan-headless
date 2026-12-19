@@ -72,6 +72,8 @@ try:
   env.write_text(password+'\n');env.chmod(0o600)
   name='cph-smoke-'+nonce+'-web'
   docker('run','-d','--name',name,'--read-only','--tmpfs','/tmp:rw,nosuid,nodev','--tmpfs','/run:rw,nosuid,nodev,noexec','--memory','3g','--memory-swap','3g','--security-opt','no-new-privileges',
+   # The capability set the Compose and TrueNAS examples document.
+   '--cap-drop','ALL','--cap-add','CHOWN','--cap-add','DAC_OVERRIDE','--cap-add','FOWNER','--cap-add','FSETID','--cap-add','KILL','--cap-add','SETGID','--cap-add','SETUID',
    '-p','127.0.0.1:'+str(port)+':8080','-v',config+':/config:rw','-v',source+':/storage/test:ro','-v',restore+':/restore:rw',
    '-e','CPH_AGENT=0','-e','CPH_MODE=web','-e','CPH_PUBLIC_ORIGINS='+json.dumps([origin]),'-e','CPH_SOURCE_ROOTS=["/storage/test"]','-e','CPH_SOURCE_SENTINEL=.cph-source-ready','-e','CPH_RESTORE_ROOTS=["/restore"]','-e','CRASHPLAN_SRV_MAX_MEM=1G','-e','CPH_WEB_PASSWORD_FILE=/run/secrets/cph-web-password','-v',str(env)+':/run/secrets/cph-web-password:ro',image);containers.append(name)
   ready=wait(name,lambda x:x['status']=='running' and x['native']['nativeReady'] and x['native']['eventsReady'])
