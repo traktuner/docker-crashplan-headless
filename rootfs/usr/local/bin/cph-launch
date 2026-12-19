@@ -184,5 +184,5 @@ export LD_LIBRARY_PATH="$NLIB"
 export LD_PRELOAD="$NLIB/libwrapper.so"
 
 cd "$CP_DIR"
-log "heap=${XMX_MB}m oops=${OOPS} gc=${CPH_GC:-g1} diagnostics=${CPH_DIAGNOSTICS:-0} patches=${CPH_PATCHES:-none}"
+log "heap=${XMX_MB}m oops=${OOPS} gc=${CPH_GC:-g1} diagnostics=${CPH_DIAGNOSTICS:-0} patches=${CPH_PATCHES:-none} disabled=${CPH_DISABLE_PATCHES:-none}"
 exec "$JAVA" "${args[@]}" com.backup42.service.CPService

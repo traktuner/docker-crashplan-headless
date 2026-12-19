@@ -81,8 +81,18 @@ RUN set -eux; \
     CPH_PATCHES=none java -Xverify:all -javaagent:/cph-agent.jar -cp "/agent/test-out:/crashplan/lib/*" cph.BlockRolloverTest --agent; \
     java -cp "/agent/test-out:/crashplan/lib/*" cph.CloudNoRollingTest; \
     CPH_PATCHES=none java -Xverify:all -javaagent:/cph-agent.jar -cp "/agent/test-out:/crashplan/lib/*" cph.CloudNoRollingTest --agent; \
+    CPH_PATCHES=none CPH_DISABLE_PATCHES=cloud-no-rolling java -Xverify:all -javaagent:/cph-agent.jar -cp "/agent/test-out:/crashplan/lib/*" cph.CloudNoRollingTest; \
+    if CPH_PATCHES=none CPH_DISABLE_PATCHES=block-rollover java -javaagent:/cph-agent.jar -cp "/agent/test-out:/crashplan/lib/*" cph.ProductionAgentTest >/tmp/neg.log 2>&1; then \
+        echo "FAIL: a required patch could be disabled"; exit 1; fi; \
+    grep -q "cannot be disabled" /tmp/neg.log; \
+    if CPH_PATCHES=none java -javaagent:/cph-agent.jar -cp /agent/test-out cph.ProductionAgentTest >/tmp/neg.log 2>&1; then \
+        echo "FAIL: the agent started without the engine classes"; exit 1; fi; \
+    grep -q "class not found" /tmp/neg.log; \
     CPH_CONTROL=1 CPH_DIAG_INTERVAL_SECONDS=1 CPH_PATCHES=no-file-watcher,no-watcher-walk \
-    java -javaagent:/cph-agent.jar -cp /agent/test-out cph.ProductionAgentTest
+    java -javaagent:/cph-agent.jar -cp "/agent/test-out:/crashplan/lib/*" cph.ProductionAgentTest >/tmp/prod.log 2>&1 \
+        || { cat /tmp/prod.log; exit 1; }; \
+    cat /tmp/prod.log; \
+    grep -q "preflight ok" /tmp/prod.log
 
 # Build the original product SPA. Node is absent from the runtime.
 FROM ${NODE_IMAGE} AS web
