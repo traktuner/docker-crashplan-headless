@@ -14,6 +14,8 @@ docker run --rm --network none -v "$PWD/agent/test:/test:ro" -v "$work:/out" \
     jar --create --file /out/probes.jar -C /tmp/classes .
     '
 docker run --rm --network none -v "$work/probes.jar:/test/probes.jar:ro" \
+    --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add FSETID \
+    --cap-add KILL --cap-add SETGID --cap-add SETUID \
     -e CPH_PATCHES=none --entrypoint timeout "$image" 30 \
     /usr/local/crashplan/jre/bin/java --enable-native-access=ALL-UNNAMED \
     -javaagent:/usr/local/crashplan/cph/cph-agent.jar \

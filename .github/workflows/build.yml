@@ -82,7 +82,10 @@ jobs:
           RELEASE_VERSION: ${{ steps.v.outputs.release }}
         run: |
           base="${{ steps.v.outputs.version }}-${{ steps.v.outputs.build }}"
-          for tag in "$RELEASE_VERSION" "$base" "$base-${{ steps.v.outputs.short }}" latest; do
+          # Every main build gets its exact version and "edge". "latest" and the
+          # moving "$base" tag follow only a promotion (promote.yml) after the
+          # build has run on a real installation.
+          for tag in "$RELEASE_VERSION" "$base-${{ steps.v.outputs.short }}" edge; do
             docker tag crashplan-headless:ci "$IMAGE:$tag"
             docker push "$IMAGE:$tag"
           done
@@ -120,9 +123,13 @@ jobs:
 
           Account-free build and startup checks passed. Account-backed scan, restore,
           retained-configuration replacement and TrueNAS acceptance require runtime testing.
+
+          This build is tagged \`edge\`. \`latest\` moves to it only after a promotion
+          (workflow "promote").
           EOF
           gh release create "v$RELEASE_VERSION" \
             --target "$GITHUB_SHA" \
             --title "CrashPlan Headless $RELEASE_VERSION" \
             --generate-notes \
+            --latest=false \
             --notes-file "$RUNNER_TEMP/release-notes.md"

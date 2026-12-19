@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/traktuner/crashplan-headless/internal/lifecycle"
 	"github.com/traktuner/crashplan-headless/internal/statefile"
 	"io"
@@ -276,8 +277,8 @@ func TestWrongWebCredentialsSayWhatFailed(t *testing.T) {
 // broken bodies cannot hold the few slots.
 func TestLoginBodyIsReadBeforeAdmission(t *testing.T) {
 	server, _, _ := newFixture(t)
-	for i := 0; i < 8; i++ {
-		release, err := server.sessions.(auth.PasswordLogin).AdmitLogin()
+	for i := 0; i < 32; i++ {
+		release, err := server.sessions.(auth.PasswordLogin).AdmitLogin(fmt.Sprintf("192.0.2.%d", i))
 		if err != nil {
 			t.Fatal(err)
 		}

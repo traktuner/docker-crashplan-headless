@@ -62,6 +62,7 @@ type Client struct {
 	progressRev    uint64
 	progressCache  []DestinationProgress
 	progressErr    error
+	todoSamples    map[string][]todoSample
 }
 
 func (c *Client) String() string   { return "engine.Client{session:redacted}" }

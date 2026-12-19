@@ -40,6 +40,17 @@ type Options struct {
 	Generations    Generations
 	Failures       <-chan error
 	Stdout, Stderr io.Writer
+	// CrashRestarts is how many times in a row an engine that exited on its
+	// own is started again before cphd gives up (default 5). A run longer
+	// than CrashStable (default 10 min) resets the count. The wait before a
+	// restart starts at CrashBackoff (default 10 s) and doubles each time.
+	CrashRestarts int
+	CrashBackoff  time.Duration
+	CrashStable   time.Duration
+	// CrashStartup is the shortest run that counts as started (default 30 s).
+	// When a restart also exits sooner, the cause is in the start itself (a
+	// bad option, a patch mismatch) and cphd gives up at once.
+	CrashStartup time.Duration
 }
 type State struct {
 	Status     string `json:"status"`
@@ -48,10 +59,14 @@ type State struct {
 	ExitCode   *int   `json:"exitCode,omitempty"`
 }
 type Supervisor struct {
-	mu       sync.RWMutex
-	options  Options
-	state    State
-	restart  chan uint64
+	mu      sync.RWMutex
+	options Options
+	state   State
+	restart chan uint64
+	// backoff is set while a crashed engine waits for its restart; a restart
+	// request then ends the wait through skip.
+	backoff  bool
+	skip     chan struct{}
 	checkMu  sync.Mutex
 	inflight *sourceCheck
 }
@@ -75,13 +90,26 @@ func New(options Options) (*Supervisor, error) {
 	if options.SourceFailures == 0 {
 		options.SourceFailures = 3
 	}
-	if options.SourceInterval < time.Millisecond || options.StopGrace < time.Millisecond || options.SourceTimeout < time.Millisecond || options.SourceFailures < 1 {
+	if options.CrashRestarts == 0 {
+		options.CrashRestarts = 5
+	}
+	if options.CrashBackoff == 0 {
+		options.CrashBackoff = 10 * time.Second
+	}
+	if options.CrashStable == 0 {
+		options.CrashStable = 10 * time.Minute
+	}
+	if options.CrashStartup == 0 {
+		options.CrashStartup = 30 * time.Second
+	}
+	if options.SourceInterval < time.Millisecond || options.StopGrace < time.Millisecond || options.SourceTimeout < time.Millisecond || options.SourceFailures < 1 ||
+		options.CrashRestarts < 0 || options.CrashBackoff < 0 || options.CrashStable < 0 || options.CrashStartup < 0 {
 		return nil, ErrConfiguration
 	}
 	if options.Logger == nil {
 		options.Logger = slog.Default()
 	}
-	return &Supervisor{options: options, state: State{Status: "waiting_source"}, restart: make(chan uint64, 1)}, nil
+	return &Supervisor{options: options, state: State{Status: "waiting_source"}, restart: make(chan uint64, 1), skip: make(chan struct{}, 1)}, nil
 }
 
 // Check runs one source check with the configured deadline. At most one
@@ -137,6 +165,13 @@ func (s *Supervisor) update(status string, pid int, exit *int) {
 func (s *Supervisor) Restart() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.backoff {
+		select {
+		case s.skip <- struct{}{}:
+		default:
+		}
+		return nil
+	}
 	if s.state.PID == 0 || s.state.Status != "running" {
 		return ErrNotRunning
 	}
@@ -171,6 +206,7 @@ func (s *Supervisor) stop(cmd *exec.Cmd, exit <-chan error) error {
 func (s *Supervisor) Run(ctx context.Context) error {
 	ticker := time.NewTicker(s.options.SourceInterval)
 	defer ticker.Stop()
+	crashes := 0
 	for {
 		lastSourceReason := ""
 		for sourceErr := s.Check(); sourceErr != nil; sourceErr = s.Check() {
@@ -226,6 +262,7 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		s.options.Logger.Info("engine_started", "generation", s.Snapshot().Generation)
 		exit := make(chan error, 1)
 		go func() { exit <- cmd.Wait() }()
+		started := time.Now()
 		restarting := false
 		ambiguous := 0
 	inner:
@@ -290,7 +327,25 @@ func (s *Supervisor) Run(ctx context.Context) error {
 				}
 				s.update("failed", 0, &code)
 				s.options.Logger.Error("engine_exited", "exit_code", code)
-				return ErrEngineExit
+				ran := time.Since(started)
+				if ran >= s.options.CrashStable {
+					crashes = 0
+				}
+				crashes++
+				if crashes > s.options.CrashRestarts {
+					s.options.Logger.Error("engine_restart_limit", "restarts", s.options.CrashRestarts)
+					return ErrEngineExit
+				}
+				if crashes > 1 && ran < s.options.CrashStartup {
+					s.options.Logger.Error("engine_start_keeps_failing", "ran_ms", ran.Milliseconds())
+					return ErrEngineExit
+				}
+				wait := s.options.CrashBackoff << (crashes - 1)
+				s.options.Logger.Warn("engine_restart_after_exit", "attempt", crashes, "limit", s.options.CrashRestarts, "wait_s", int(wait/time.Second))
+				if err := s.waitBackoff(ctx, wait); err != nil {
+					return nil
+				}
+				break inner
 			}
 		}
 		s.update("waiting_source", 0, nil)
@@ -298,6 +353,34 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			s.options.Logger.Info("engine_restart_requested")
 		}
 	}
+}
+
+// waitBackoff waits before a crash restart. A restart request ends the wait
+// early; a stop returns context.Canceled with the state set to stopped.
+func (s *Supervisor) waitBackoff(ctx context.Context, wait time.Duration) error {
+	s.mu.Lock()
+	s.backoff = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.backoff = false
+		s.mu.Unlock()
+		select {
+		case <-s.skip:
+		default:
+		}
+	}()
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		s.update("stopped", 0, nil)
+		return context.Canceled
+	case <-timer.C:
+	case <-s.skip:
+		s.options.Logger.Info("engine_restart_requested")
+	}
+	return nil
 }
 
 func (s *Supervisor) endGeneration() error {

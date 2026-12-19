@@ -10,7 +10,7 @@ import (
 func NativeEnvironment(input []string, userName, home string, restoreRoots ...string) []string {
 	allowed := map[string]bool{
 		"LANG": true, "LC_ALL": true, "TZ": true, "SSL_CERT_FILE": true, "SSL_CERT_DIR": true,
-		"CRASHPLAN_SRV_MAX_MEM": true, "CPH_PATCHES": true, "CPH_GC": true,
+		"CRASHPLAN_SRV_MAX_MEM": true, "CPH_PATCHES": true, "CPH_DISABLE_PATCHES": true, "CPH_GC": true,
 		"CPH_G1_PERIODIC_GC_MS": true, "CPH_MAX_HEAP_FREE_RATIO": true, "CPH_MIN_HEAP_FREE_RATIO": true,
 		"CPH_TRIM_NATIVE_MS": true, "CPH_UNCOMMIT_DELAY_MS": true, "CPH_MALLOC_ARENA_MAX": true,
 		"CPH_USER_INSTALL": true, "CPH_DIAG_DIR": true, "CPH_DIAGNOSTICS": true,

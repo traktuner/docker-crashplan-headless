@@ -38,6 +38,7 @@ public final class ReduceResumeTest {
         fallsBackWhenManifestReplaced(dir.resolve("c"));
         keepsNativeOrderForEarlierStart(dir.resolve("d"));
         fallsBackWhenReplacedManifestGrew(dir.resolve("e"));
+        fallsBackWhenManifestMovedIn(dir.resolve("h"), dir.resolve("h-new"));
         endsLikeNative(dir.resolve("f"));
         if (args.length > 0 && args[0].equals("--agent")) forgetsBeforeRewrite(dir.resolve("g"));
         System.out.println("ReduceResumeTest PASS");
@@ -129,6 +130,31 @@ public final class ReduceResumeTest {
         int seeks = ReduceResume.seeks.get();
         compare(nativeOrder(fmf), pass(fmf, 300, 20), 300, "replaced and grown");
         if (ReduceResume.seeks.get() != seeks) throw new AssertionError("resumed in a replaced, larger manifest");
+        fmf.close();
+    }
+
+    /**
+     * An identical manifest moved over the old one by another code path: the
+     * entry checks all pass, only the file identity can tell.
+     */
+    static void fallsBackWhenManifestMovedIn(Path dir, Path other) throws Exception {
+        ReduceResume.forget();
+        FileManifest fmf = manifest(dir);
+        for (int i = 0; i < 400; i++) add(fmf, i, 9);
+        pass(fmf, 0, 300);
+        fmf.close();
+        FileManifest copy = manifest(other);
+        for (int i = 0; i < 400; i++) add(copy, i, 9);
+        copy.close();
+        try (var files = Files.list(other)) {
+            for (Path f : files.toList()) {
+                Files.move(f, dir.resolve(f.getFileName()), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
+        fmf = manifest(dir);
+        int seeks = ReduceResume.seeks.get();
+        compare(nativeOrder(fmf), pass(fmf, 300, 20), 300, "moved in");
+        if (ReduceResume.seeks.get() != seeks) throw new AssertionError("resumed in a manifest moved into place");
         fmf.close();
     }
 

@@ -403,6 +403,9 @@ export interface SetProgress {
   /** Epoch ms when a paused backup resumes; 0 or past = not paused. */
   resumeTime: string
   sendingPath?: string
+  /** How fast the todo shrank over the last ~2 minutes; missing until cphd has 20 s of history. */
+  todoFilesPerSecond?: string
+  todoBytesPerSecond?: string
   // Newer backends only. Every one may be missing; missing means unknown.
   /** Size of the whole selection. */
   totalFiles?: string

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"math/big"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -79,6 +81,12 @@ type SetProgress struct {
 	ScheduledBytes string `json:"scheduledBytes"`
 	// InFlightBytes is the done part of the file being sent or analyzed.
 	InFlightBytes string `json:"inFlightBytes"`
+	// TodoFilesPerSecond and TodoBytesPerSecond say how fast the todo shrank
+	// over the last readings (about two minutes). They are omitted until cphd
+	// has seen the set for 20 seconds. Unlike the engine rate they also show
+	// progress while files only get metadata versions.
+	TodoFilesPerSecond string `json:"todoFilesPerSecond,omitempty"`
+	TodoBytesPerSecond string `json:"todoBytesPerSecond,omitempty"`
 	// Percent is the stock completion (0..100, two decimals) or -1 when unknown.
 	Percent            float64 `json:"percent"`
 	Complete           bool    `json:"complete"`
@@ -104,7 +112,14 @@ func (c *Client) BackupProgress(ctx context.Context) ([]DestinationProgress, err
 	if c.progressRev == revision && time.Since(c.progressAt) < progressFresh && (c.progressCache != nil || c.progressErr != nil) {
 		return c.progressCache, c.progressErr
 	}
+	if c.progressRev != revision {
+		// A new engine session (restart, sign-in) starts a new todo history.
+		c.todoSamples = nil
+	}
 	out, err := c.readProgress(ctx, revision)
+	if err == nil {
+		c.recordTodoRates(out, time.Now())
+	}
 	c.progressCache, c.progressErr, c.progressAt, c.progressRev = out, err, time.Now(), revision
 	return out, err
 }
@@ -452,13 +467,23 @@ func decimal(raw json.RawMessage) string {
 	return s
 }
 
-// decimalFloor accepts a non-negative JSON number with a fraction and keeps the integer part.
+// decimalFloor accepts a non-negative JSON number and keeps the integer part.
+// The engine sends rates as Java doubles through Gson, which writes values of
+// 1e7 and more in E notation (for example 2.51234567E8), so the number must be
+// parsed, not cut at the decimal point.
 func decimalFloor(raw json.RawMessage) string {
 	s := strings.Trim(strings.TrimSpace(string(raw)), `"`)
-	if i := strings.IndexByte(s, '.'); i >= 0 {
-		s = s[:i]
+	if d := decimal(json.RawMessage(s)); d != "" {
+		return d
 	}
-	return decimal(json.RawMessage(s))
+	if s == "" || len(s) > 40 {
+		return ""
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || f < 0 || math.IsNaN(f) || math.IsInf(f, 0) || f >= 1e30 {
+		return ""
+	}
+	return strconv.FormatFloat(math.Floor(f), 'f', 0, 64)
 }
 
 func signed(raw json.RawMessage) string {

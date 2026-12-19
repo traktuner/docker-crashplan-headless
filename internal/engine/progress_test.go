@@ -32,6 +32,24 @@ func TestDestinationProgressReadsSynchronization(t *testing.T) {
 	}
 }
 
+func TestDecimalFloorReadsGsonDoubles(t *testing.T) {
+	cases := map[string]string{
+		`1234.7`: "1234", `0.0`: "0", `5.0E-4`: "0", `1.2345678E7`: "12345678",
+		`2.51234567E8`: "251234567", `9.1E8`: "910000000", `"42"`: "42", `17`: "17",
+		`-1.0`: "", `NaN`: "", `"Infinity"`: "", `null`: "", `"abc"`: "", `1E40`: "",
+	}
+	for in, want := range cases {
+		if got := decimalFloor(json.RawMessage(in)); got != want {
+			t.Errorf("decimalFloor(%s) = %q, want %q", in, got, want)
+		}
+	}
+	raw := []byte(`{"backupStats":{"targetId":"9","sessionCompletedRateInBytesPerSec":9.1234567E8}}`)
+	p, err := parseDestinationProgress(raw, "9")
+	if err != nil || p.RateBytes != "912345670" {
+		t.Fatalf("rate %q err %v", p.RateBytes, err)
+	}
+}
+
 func TestProgressPastEstimateIsIndeterminate(t *testing.T) {
 	if got := ratioPercent("60800000", "15161306"); got != -1 {
 		t.Fatalf("got %v", got)

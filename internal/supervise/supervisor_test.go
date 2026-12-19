@@ -205,3 +205,133 @@ func TestHungSourceCheckHasADeadlineAndRunsOnce(t *testing.T) {
 	close(gate.release)
 	waitFor(t, "released check result not delivered", func() bool { return s.Check() == nil })
 }
+
+func TestCrashedEngineIsRestartedThenGivesUp(t *testing.T) {
+	if os.Getenv("CPH_TEST_CHILD") == "crash" {
+		os.Exit(3)
+	}
+	gate := &testGate{}
+	gate.ready.Store(true)
+	s, err := New(Options{Command: []string{os.Args[0], "-test.run=TestCrashedEngineIsRestartedThenGivesUp"}, Environment: append(os.Environ(), "CPH_TEST_CHILD=crash"), Sources: gate,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), SourceInterval: 10 * time.Millisecond, StopGrace: time.Second,
+		CrashRestarts: 2, CrashBackoff: time.Millisecond, CrashStable: time.Hour, CrashStartup: time.Nanosecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Run(context.Background()) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrEngineExit) {
+			t.Fatalf("want ErrEngineExit, got %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("crash loop did not end")
+	}
+	if got := s.Snapshot().Generation; got != 3 {
+		t.Fatalf("want 1 start and 2 restarts, got %d starts", got)
+	}
+	if code := s.Snapshot().ExitCode; code == nil || *code != 3 {
+		t.Fatalf("exit code not kept: %v", code)
+	}
+}
+
+func TestStopDuringCrashBackoffEndsCleanly(t *testing.T) {
+	if os.Getenv("CPH_TEST_CHILD") == "crash-once" {
+		os.Exit(4)
+	}
+	gate := &testGate{}
+	gate.ready.Store(true)
+	s, err := New(Options{Command: []string{os.Args[0], "-test.run=TestStopDuringCrashBackoffEndsCleanly"}, Environment: append(os.Environ(), "CPH_TEST_CHILD=crash-once"), Sources: gate,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), SourceInterval: 10 * time.Millisecond, StopGrace: time.Second,
+		CrashBackoff: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for s.Snapshot().Status != "failed" && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("stop during backoff: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop during backoff hung")
+	}
+	if s.Snapshot().Status != "stopped" {
+		t.Fatalf("status %q", s.Snapshot().Status)
+	}
+}
+
+func TestStartThatKeepsFailingGivesUpAfterOneRestart(t *testing.T) {
+	if os.Getenv("CPH_TEST_CHILD") == "bad-start" {
+		os.Exit(1)
+	}
+	gate := &testGate{}
+	gate.ready.Store(true)
+	s, err := New(Options{Command: []string{os.Args[0], "-test.run=TestStartThatKeepsFailingGivesUpAfterOneRestart"}, Environment: append(os.Environ(), "CPH_TEST_CHILD=bad-start"), Sources: gate,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), SourceInterval: 10 * time.Millisecond, StopGrace: time.Second,
+		CrashBackoff: time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Run(context.Background()); !errors.Is(err, ErrEngineExit) {
+		t.Fatalf("want ErrEngineExit, got %v", err)
+	}
+	if got := s.Snapshot().Generation; got != 2 {
+		t.Fatalf("a start that keeps failing must stop after one restart, got %d starts", got)
+	}
+}
+
+func TestRestartRequestEndsCrashBackoff(t *testing.T) {
+	if os.Getenv("CPH_TEST_CHILD") == "crash-then-run" {
+		if _, err := os.Stat(os.Getenv("CPH_TEST_MARK")); err == nil {
+			time.Sleep(time.Hour)
+			return
+		}
+		os.WriteFile(os.Getenv("CPH_TEST_MARK"), nil, 0o600)
+		os.Exit(5)
+	}
+	mark := t.TempDir() + "/started"
+	gate := &testGate{}
+	gate.ready.Store(true)
+	s, err := New(Options{Command: []string{os.Args[0], "-test.run=TestRestartRequestEndsCrashBackoff"}, Environment: append(os.Environ(), "CPH_TEST_CHILD=crash-then-run", "CPH_TEST_MARK="+mark), Sources: gate,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), SourceInterval: 10 * time.Millisecond, StopGrace: time.Second,
+		CrashBackoff: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		s.mu.RLock()
+		waiting := s.backoff
+		s.mu.RUnlock()
+		if waiting {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := s.Restart(); err != nil {
+		t.Fatalf("restart during backoff: %v", err)
+	}
+	for s.Snapshot().Generation < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if s.Snapshot().Generation != 2 || s.Snapshot().Status != "running" {
+		t.Fatalf("restart request did not end the backoff: %+v", s.Snapshot())
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

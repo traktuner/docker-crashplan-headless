@@ -1,0 +1,75 @@
+name: promote
+
+# Moves "latest" and the "<CrashPlan version>-<build>" tag to a published
+# build after it has run on a real installation. Every main build is only
+# tagged with its exact version and "edge" (see build.yml).
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Published version to promote, for example 12.1.1-2-r150.1"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promote
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/docker-crashplan-headless
+
+jobs:
+  promote:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - name: Check the version
+        id: v
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ ! "$VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)-r[0-9]+\.[0-9]+$ ]]; then
+            echo "Version must look like 12.1.1-2-r150.1" >&2
+            exit 1
+          fi
+          echo "base=${BASH_REMATCH[1]}" >>"$GITHUB_OUTPUT"
+
+      - name: Check the GitHub release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: gh release view "v$VERSION" --json tagName >/dev/null
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Move latest and the CrashPlan version tag
+        env:
+          VERSION: ${{ inputs.version }}
+          BASE: ${{ steps.v.outputs.base }}
+        run: |
+          digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{.Manifest.Digest}}')"
+          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "Version $VERSION is not published" >&2
+            exit 1
+          fi
+          docker buildx imagetools create -t "$IMAGE:latest" -t "$IMAGE:$BASE" "$IMAGE@$digest"
+          echo "Promoted $IMAGE:$VERSION@$digest to latest and $BASE" >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Mark the GitHub release as latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: gh release edit "v$VERSION" --latest

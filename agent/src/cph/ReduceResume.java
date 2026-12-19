@@ -29,7 +29,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * return: entries before the saved one are reported as {@code null} without
  * reading (the native loop discards them unread), and reading continues behind
  * the saved entry. The saved entry is checked before it is used: same manifest
- * file, a manifest that has not shrunk, and the manifest's own index still
+ * file (path and file system identity, so a manifest moved into place by
+ * another code path never matches), a manifest that has not shrunk, and the manifest's own index still
  * places the saved file ID at the saved position. Between maintenance passes the
  * native writer keeps entry positions and lengths: an entry is rewritten in
  * place when its length stays the same and appended otherwise, and
@@ -44,7 +45,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class ReduceResume {
 
     /** Last entry returned for a manifest file, keyed by its path. */
-    record Mark(int index, long position, long end, FileId fileId, long dataSize) {
+    record Mark(int index, long position, long end, FileId fileId, long dataSize, Object fileKey) {
     }
 
     private static final Map<String, Tracking> LAST = new ConcurrentHashMap<>();
@@ -92,7 +93,7 @@ public final class ReduceResume {
                 skip = 0;
             }
         }
-        Tracking tracking = new Tracking(fmf, inner, skip);
+        Tracking tracking = new Tracking(fmf, inner, skip, fileKey(fmf));
         LAST.put(key, tracking);
         return tracking;
     }
@@ -104,12 +105,26 @@ public final class ReduceResume {
      * keeps the saved entry end; rewrites of the whole manifest drop the mark.
      */
     private static long verify(FileManifest fmf, Mark mark) throws IOException {
+        Object key = fileKey(fmf);
+        if (key == null || !key.equals(mark.fileKey())) {
+            return -1;
+        }
         synchronized (fmf) {
             long size = fmf.getDataSize();
             if (size < mark.dataSize() || mark.end() > size) {
                 return -1;
             }
             return fmf.getPosition(mark.fileId()) == mark.position() ? mark.end() : -1;
+        }
+    }
+
+    /** The file system identity (device and inode) of the manifest file, or null when unknown. */
+    static Object fileKey(FileManifest fmf) {
+        try {
+            return java.nio.file.Files.readAttributes(fmf.getPath().toPath(),
+                    java.nio.file.attribute.BasicFileAttributes.class).fileKey();
+        } catch (Exception e) {
+            return null;
         }
     }
 
@@ -164,20 +179,23 @@ public final class ReduceResume {
         private FileManifestEntry last;
         private int lastIndex;
         private long lastDataSize;
+        // The manifest file's identity when this pass started; null never resumes.
+        private final Object fileKey;
 
-        Tracking(FileManifest fmf, FileManifestEntryIterator inner, int unread) {
+        Tracking(FileManifest fmf, FileManifestEntryIterator inner, int unread, Object fileKey) {
             this.fmf = fmf;
             this.inner = inner;
             this.unread = unread;
+            this.fileKey = fileKey;
         }
 
         /** The last entry returned, or null when none was read or it cannot be described. */
         synchronized Mark mark() {
-            if (last == null) {
+            if (last == null || fileKey == null) {
                 return null;
             }
             try {
-                return new Mark(lastIndex, last.getPosition(), access().end(last), last.getFileId(), lastDataSize);
+                return new Mark(lastIndex, last.getPosition(), access().end(last), last.getFileId(), lastDataSize, fileKey);
             } catch (Throwable t) {
                 return null;
             }

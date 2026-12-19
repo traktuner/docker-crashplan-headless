@@ -111,7 +111,12 @@ export function BackupActions({
           </>
         }
       >
-        <p className="dialog-message">Backup resumes automatically after the chosen time. You can resume earlier.</p>
+        <p className="dialog-message">
+          {backupSetId && destinationId
+            ? 'CrashPlan pauses the whole destination, so every backup set that goes there pauses too. '
+            : ''}
+          Backup resumes automatically after the chosen time. You can resume earlier.
+        </p>
         <Segmented label="Pause for" value={minutes} options={pauseOptions} onChange={setMinutes} />
       </Dialog>
     </div>

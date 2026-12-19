@@ -149,7 +149,7 @@ The defaults return unused memory to the host. Change them only for a measured r
 
 Give the container a memory limit above the heap, with room for native memory.
 The launcher warns in the console log when the container limit leaves less than 2 GiB above the heap.
-The engine exits on a Java `OutOfMemoryError` (`-XX:+ExitOnOutOfMemoryError`) instead of running on with dead backup threads; the container restart policy starts it again. `CPH_EXTRA_JAVA_OPTS` can override each of these flags.
+The engine exits on a Java `OutOfMemoryError` (`-XX:+ExitOnOutOfMemoryError`) instead of running on with dead backup threads. The control daemon starts it again after 10 s, then 20, 40, 80 and 160 s; a run longer than 10 minutes resets the count. If it exits again after five restarts in a row, or a restart fails within 30 s (a start that cannot work, such as a bad JVM option), the container stops and its restart policy takes over. A restart request ends the wait early. `CPH_EXTRA_JAVA_OPTS` can override each of these flags.
 The saved heap is the first `-Xmx<size>` in `/config/conf/jvm_args`; lines starting with `#` are skipped.
 The control daemon sets a soft Go memory target of 64 MiB unless `GOMEMLIMIT` is set.
 
@@ -158,6 +158,7 @@ The control daemon sets a soft Go memory target of 64 MiB unless `GOMEMLIMIT` is
 | Variable | Required | Default | Meaning |
 | --- | --- | --- | --- |
 | `CPH_PATCHES` | no | `no-file-watcher,no-watcher-walk` | Engine patches. The default turns off inotify file watching; `none` restores CrashPlan's watcher. Unknown names stop the start. |
+| `CPH_DISABLE_PATCHES` | no | none | Default engine patches to leave out, comma-separated. Only `cloud-no-rolling` can be named; any other name stops the start. See [engine patches](#engine-patches). |
 | `CPH_REDUCE_RESUME` | no | `1` | `0` turns off the maintenance shortcut. With it, each cleanup step the destination sends continues behind the last checked file-manifest entry instead of reading the whole manifest again. |
 | `CPH_STOP_GRACE_SECONDS` | no | `120` | Time the engine gets to stop, 1–240 seconds. Give Docker more (`stop_grace_period`). |
 | `CPH_DIAGNOSTICS` | no | `0` | `1`: native memory tracking and JVM attach. |
@@ -171,6 +172,18 @@ The control daemon sets a soft Go memory target of 64 MiB unless `GOMEMLIMIT` is
 
 Boolean options accept `1`, `true`, `yes` and `on`.
 Recordings and dumps can contain private account data; they stay in `/config` and never go to the container log.
+
+### Engine patches
+
+A Java agent changes a few engine methods when they load. Before the engine starts, it applies every enabled patch to the installed engine classes once; a patch that does not match stops the start, so a changed engine never runs half patched. The console log lists the applied patches (`patch applied: …`).
+
+| Patch | Default | What it does |
+| --- | --- | --- |
+| `restore-*`, `archive-query-*` | always | Keep restores inside `CPH_RESTORE_ROOTS` and keep archive queries of the web interface apart. The control needs them. |
+| `block-rollover` | always | Fixes an engine race at a source block silo change (165 million blocks) that hands out a block number twice and stops the backup with "Block out of order". |
+| `reduce-resume`, `reduce-resume-forget-*` | always | Lets each archive maintenance step continue behind the last checked file-manifest entry instead of reading the whole manifest again. `CPH_REDUCE_RESUME=0` turns the shortcut off. |
+| `cloud-no-rolling` | on | No byte-wise rolling deduplication towards a cloud destination. CrashPlan 12.1.1 always deduplicates fully (the backup set's deduplication setting is ignored); with hundreds of millions of blocks the rolling search can keep one core busy and the upload at a few kB/s. Without rolling, blocks at the same offsets and the file's previous version still match. A file that changed by bytes inserted near its start uploads more again. `CPH_DISABLE_PATCHES=cloud-no-rolling` restores the stock behaviour. |
+| `no-file-watcher`, `no-watcher-walk` | `CPH_PATCHES` | Turn off inotify file watching; scans find changes. |
 
 ## Compose example variables
 

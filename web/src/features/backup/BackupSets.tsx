@@ -190,7 +190,7 @@ function FieldRow({
             </option>
           ))}
         </select>,
-        'Sends only the parts of a file that changed.',
+        'Stored with the backup set. CrashPlan 12.1.1 always deduplicates fully and ignores this value.',
       )
   }
   if (field.kind === 'boolean')

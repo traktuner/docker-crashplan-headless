@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -98,19 +99,21 @@ const savedVersion = 2
 func (s Session) String() string { return "auth.Session{redacted}" }
 
 type Manager struct {
-	username   [32]byte
-	salt       []byte
-	key        []byte
-	origins    map[string]bool
-	scheme     string
-	ttl        time.Duration
-	now        func() time.Time
-	mu         sync.Mutex
-	sessions   map[string]Session // keyed by sid(cookie value)
-	buckets    map[string]attemptBucket
-	nextHash   time.Time
-	hashing    chan struct{}
+	username [32]byte
+	salt     []byte
+	key      []byte
+	origins  map[string]bool
+	scheme   string
+	ttl      time.Duration
+	now      func() time.Time
+	mu       sync.Mutex
+	sessions map[string]Session // keyed by sid(cookie value)
+	buckets  map[string]attemptBucket
+	hashing  chan struct{}
+	// admissions caps sign-in requests in progress; inflight caps them per
+	// peer, so one client cannot take every slot.
 	admissions chan struct{}
+	inflight   map[string]int
 	// sidKey keys the session lookup hash. It is random per start, or derived
 	// from the credentials when sessions are saved, so that a changed password
 	// or user name ends every saved session.
@@ -172,7 +175,7 @@ func newManager(username, password, publicOrigin string, ttl time.Duration) (*Ma
 	if _, err := rand.Read(sidKey); err != nil {
 		return nil, ErrConfiguration
 	}
-	return &Manager{username: sha256.Sum256([]byte(username)), salt: salt, key: key, sidKey: sidKey, scheme: strings.SplitN(origin, ":", 2)[0], ttl: ttl, now: time.Now, sessions: make(map[string]Session), buckets: make(map[string]attemptBucket), hashing: make(chan struct{}, 2), admissions: make(chan struct{}, 8), retryAfter: time.Minute}, nil
+	return &Manager{username: sha256.Sum256([]byte(username)), salt: salt, key: key, sidKey: sidKey, scheme: strings.SplitN(origin, ":", 2)[0], ttl: ttl, now: time.Now, sessions: make(map[string]Session), buckets: make(map[string]attemptBucket), hashing: make(chan struct{}, 2), admissions: make(chan struct{}, 32), inflight: make(map[string]int), retryAfter: time.Minute}, nil
 }
 
 // sid is the key under which a session is kept; the cookie value is a secret
@@ -194,6 +197,9 @@ func randomID() (string, error) {
 type attemptBucket struct {
 	failures int
 	window   time.Time
+	// nextHash is this peer's next free hashing slot. It is per peer, so a
+	// flood from one client delays only that client.
+	nextHash time.Time
 }
 
 func New(username, password, origin string, ttl time.Duration) (*Manager, error) {
@@ -422,6 +428,7 @@ func (m *Manager) LoginRemember(ctx context.Context, peer, username, password st
 	if len(password) > 65536 || len(username) > 256 || len(peer) > 256 {
 		return Session{}, ErrUnauthorized
 	}
+	peer = peerKey(peer)
 	m.mu.Lock()
 	now := m.now()
 	for key, bucket := range m.buckets {
@@ -451,15 +458,16 @@ func (m *Manager) LoginRemember(ctx context.Context, peer, username, password st
 		delay := time.Duration(min(bucket.failures-5, 10)) * 100 * time.Millisecond
 		slot = slot.Add(delay)
 	}
-	if m.nextHash.After(slot) {
-		slot = m.nextHash
+	if bucket.nextHash.After(slot) {
+		slot = bucket.nextHash
 	}
 	delay := time.Until(slot)
 	if delay > 2*time.Second {
 		m.mu.Unlock()
 		return Session{}, ErrRateLimited
 	}
-	m.nextHash = slot.Add(100 * time.Millisecond)
+	bucket.nextHash = slot.Add(100 * time.Millisecond)
+	m.buckets[peer] = bucket
 	m.mu.Unlock()
 	if delay > 0 {
 		timer := time.NewTimer(delay)
@@ -642,12 +650,51 @@ func (m *Manager) CookieFor(session Session, r *http.Request) *http.Cookie {
 	}
 	return cookie
 }
-func (m *Manager) AdmitLogin() (func(), error) {
-	select {
-	case m.admissions <- struct{}{}:
-		var once sync.Once
-		return func() { once.Do(func() { <-m.admissions }) }, nil
-	default:
+
+// peerKey is the throttling key of a client address. An IPv6 client usually
+// owns a whole /64, so all of it counts as one peer; IPv4 addresses and
+// anything that does not parse are used as they are.
+func peerKey(peer string) string {
+	address, err := netip.ParseAddr(peer)
+	if err != nil || !address.Is6() || address.Is4In6() {
+		return peer
+	}
+	prefix, err := address.WithZone("").Prefix(64)
+	if err != nil {
+		return peer
+	}
+	return prefix.String()
+}
+
+// maxInflightPerPeer is how many sign-in requests one peer may have open.
+const maxInflightPerPeer = 2
+
+// AdmitLogin takes a sign-in slot for peer, or answers ErrRateLimited when
+// that peer already has its share open or every slot is taken.
+func (m *Manager) AdmitLogin(peer string) (func(), error) {
+	peer = peerKey(peer)
+	m.mu.Lock()
+	if m.inflight[peer] >= maxInflightPerPeer {
+		m.mu.Unlock()
 		return nil, ErrRateLimited
 	}
+	select {
+	case m.admissions <- struct{}{}:
+	default:
+		m.mu.Unlock()
+		return nil, ErrRateLimited
+	}
+	m.inflight[peer]++
+	m.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.mu.Lock()
+			if m.inflight[peer]--; m.inflight[peer] <= 0 {
+				delete(m.inflight, peer)
+			}
+			m.mu.Unlock()
+			<-m.admissions
+		})
+	}, nil
 }

@@ -50,6 +50,20 @@ services:
     tmpfs:
       - /tmp:rw,nosuid,nodev,size=256m
       - /run:rw,nosuid,nodev,noexec,size=16m
+    # Only what the engine and cphd use: reading every mounted file as root
+    # (DAC_OVERRIDE), restoring owners, modes and times (CHOWN, FOWNER,
+    # FSETID), running the engine as USER_ID (SETUID, SETGID) and stopping it
+    # (KILL). Everything else Docker grants by default is dropped.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - FSETID
+      - KILL
+      - SETGID
+      - SETUID
     security_opt:
       - no-new-privileges:true
     mem_limit: 8g
