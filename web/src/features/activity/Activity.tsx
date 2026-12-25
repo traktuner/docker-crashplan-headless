@@ -49,7 +49,7 @@ function PairDetails({ d, s }: { d: DestinationProgress; s: SetProgress }) {
         value={
           selectionBytes(s) > 0n
             ? `${count(files.toString())} files · ${bytes(selectionBytes(s).toString())}`
-            : 'Not scanned yet'
+            : s.scanning ? 'Scanning…' : 'Not scanned yet'
         }
       />
       <Row title="Remaining" value={progressText(s)} />
