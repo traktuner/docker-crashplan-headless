@@ -147,13 +147,19 @@ function big(value: string | undefined): bigint {
   }
 }
 
-/** Size of the whole selection; the scan result when the engine gives no total. */
+// While a scan runs, the engine resets the scanned counts to zero and writes the
+// result only when the scan is done. A value in between is an old snapshot (for
+// example from the moment a backup started), so it is never shown.
+
+/** Size of the whole selection; the scan result when the engine gives no total. 0 while unknown. */
 export function selectionBytes(set: SetProgress): bigint {
   const total = big(set.totalBytes)
+  if (set.scanning) return 0n
   return total > 0n ? total : big(set.bytesScanned)
 }
 export function selectionFiles(set: SetProgress): bigint {
   const total = big(set.totalFiles)
+  if (set.scanning) return 0n
   return total > 0n ? total : big(set.filesScanned)
 }
 
@@ -323,7 +329,7 @@ function setCandidates(d: DestinationProgress, s: SetProgress, now: number): Can
         tone: 'active',
         busy: true,
         actions: { run: false, pause: true, resume: false },
-        progress: { text: `${compactCount(s.filesScanned)} files · ${bytes(s.bytesScanned)} found so far` },
+        progress: { text: 'File count and size appear when the scan is done' },
       },
     })
   if (sending) {

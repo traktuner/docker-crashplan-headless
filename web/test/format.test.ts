@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { bytes, duration, splitDuration, joinDuration, compactCount, words, percent } from '../src/shared/format.ts'
-import { backupStatus } from '../src/shared/backupStatus.ts'
+import { backupStatus, selectionBytes, selectionFiles } from '../src/shared/backupStatus.ts'
 
 test('sizes are human readable in decimal units', () => {
   assert.equal(bytes('2470567748275'), '2.47 TB')
@@ -163,4 +163,15 @@ test('a backup at 10 MB/s or more keeps its rate, and the todo shrink rate drive
   assert.match(s.progress!.text, / · clearing 800 MB\/s, 3 files\/s$/)
   assert.match(s.detail, /^About .+ remaining$/)
   assert.match(s.detail, /9 hours|10 hours|9h|10h/)
+})
+
+test('a running scan shows no file or byte counts, only that they follow', () => {
+  // The engine keeps a stale snapshot in the scanned counts while it scans.
+  const scanning = set({ scanning: true, filesScanned: '372', bytesScanned: '4096', totalFiles: '372', totalBytes: '4096' })
+  const s = status([dest({ sets: [scanning] })])
+  assert.equal(s.kind, 'scanning')
+  assert.equal(s.progress?.value, undefined)
+  assert.equal(s.progress?.text, 'File count and size appear when the scan is done')
+  assert.equal(selectionFiles(scanning as never), 0n)
+  assert.equal(selectionBytes(scanning as never), 0n)
 })
