@@ -167,7 +167,7 @@ test('a backup at 10 MB/s or more keeps its rate, and the todo shrink rate drive
 
 test('a running scan shows no file or byte counts, only that they follow', () => {
   // The engine keeps a stale snapshot in the scanned counts while it scans.
-  const scanning = set({ scanning: true, filesScanned: '372', bytesScanned: '0', totalFiles: '372', totalBytes: '0' })
+  const scanning = set({ scanning: true, filesScanned: '372', bytesScanned: '4096', totalFiles: '372', totalBytes: '4096' })
   const s = status([dest({ sets: [scanning] })])
   assert.equal(s.kind, 'scanning')
   assert.equal(s.progress?.value, undefined)
