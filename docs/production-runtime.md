@@ -113,6 +113,9 @@ Do not publish the native engine port 4243.
 Product logs identify operations, outcomes and durations without copying native bodies or credentials.
 The private console uses `/config/log/cph-console/engine.log`, with 10 MiB files and three backups.
 Native file logs remain under `/config/log` with vendor rotation.
+`service.log` can roll over within days while the engine replaces its manifest.
+`cphd` therefore copies the engine lines about manifest sync, replace and transaction log resets to `/config/log/cph-sync/sync-events.log`, with 2 MiB files and three backups.
+Like other native logs, these lines are private.
 Product DEBUG does not enable native request-body logging.
 
 The daemon owns the JVM and restore helper.

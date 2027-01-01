@@ -1,0 +1,231 @@
+// Package synclog keeps the engine log lines that say why a manifest sync or
+// replace started. service.log rolls over within days while such a sync runs,
+// so by the time anyone looks, the line that started it is usually gone.
+package synclog
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"time"
+)
+
+const (
+	engineLog = "service.log."
+	maxLine   = 16 << 10
+	// The vendor default keeps two rolled files; a raised count is read too.
+	maxRolled = 20
+)
+
+// markers are the engine's own texts for the ways into and out of a sync.
+var markers = split(
+	"SYNC::",
+	"REPLACE MANIFEST",
+	"RESUMING replace manifest",
+	"Resume point found but INCORRECT",
+	"RESUME Replacing source bmf",
+	"REPLACING source bmf",
+	"Truncating source bmf",
+	"Clearing source bmf",
+	"After replace of",
+	// What empties the local transaction log, which leads to a replace.
+	"TX-CLIENT: NO MATCH",
+	"ClearTxLog",
+	"Last FileId match FAILED",
+	"File verification FAILED",
+	"Clearing TXLog to trigger sync",
+	"Unknown TX. Clearing",
+	"File mod does not match",
+	// Engine starts and stops, to tell them apart from the rest.
+	"STARTED CrashPlan",
+	"ShutdownHook",
+	"SHUTDOWN::",
+)
+
+// progress lines come once per message, hundreds of thousands in one replace.
+var progress = split("Accepting block manifest", "Accepting backup files")
+
+func split(texts ...string) [][]byte {
+	out := make([][]byte, len(texts))
+	for i, text := range texts {
+		out[i] = []byte(text)
+	}
+	return out
+}
+
+func containsAny(line []byte, texts [][]byte) bool {
+	for _, text := range texts {
+		if bytes.Contains(line, text) {
+			return true
+		}
+	}
+	return false
+}
+
+// Follower copies the relevant lines of <logDir>/service.log.* to out.
+type Follower struct {
+	dir  string
+	out  io.Writer
+	kept []string
+	// seen holds the lines that are already saved, only during the first pass.
+	seen     map[string]bool
+	file     *os.File
+	offset   int64
+	partial  []byte
+	caughtUp func()
+}
+
+// New follows the engine logs in logDir. kept names the earlier output files,
+// so that a restart does not save their lines again.
+func New(logDir string, out io.Writer, kept []string) *Follower {
+	return &Follower{dir: logDir, out: out, kept: kept}
+}
+
+// Run reads until ctx ends, then once more for the engine's last lines.
+func (f *Follower) Run(ctx context.Context, every time.Duration) {
+	defer f.close()
+	f.catchUp()
+	if f.caughtUp != nil {
+		f.caughtUp()
+	}
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			f.poll()
+			return
+		case <-ticker.C:
+			f.poll()
+		}
+	}
+}
+
+// catchUp reads what the engine logs still hold, oldest first.
+func (f *Follower) catchUp() {
+	f.seen = map[string]bool{}
+	defer func() { f.seen = nil }()
+	for _, path := range f.kept {
+		if file := openLog(path); file != nil {
+			scanner := bufio.NewScanner(file)
+			scanner.Buffer(nil, 2*maxLine)
+			for scanner.Scan() {
+				f.seen[scanner.Text()] = true
+			}
+			file.Close()
+		}
+	}
+	// Hold the current file first: a rollover during the pass then cannot lose it.
+	f.open()
+	for index := maxRolled; index > 0; index-- {
+		if file := openLog(f.path(index)); file != nil {
+			var partial []byte
+			f.read(file, &partial)
+			f.line(partial)
+			file.Close()
+		}
+	}
+	f.poll()
+}
+
+// poll reads what was added and moves on to the new file after a rollover.
+func (f *Follower) poll() {
+	for f.file != nil || f.open() {
+		f.offset += f.read(f.file, &f.partial)
+		current, err := os.Lstat(f.path(0))
+		held, heldErr := f.file.Stat()
+		if err != nil || heldErr != nil {
+			return // between the rename and the new file
+		}
+		if os.SameFile(current, held) {
+			if held.Size() >= f.offset {
+				return
+			}
+			if _, err := f.file.Seek(0, io.SeekStart); err != nil {
+				return
+			}
+			f.offset, f.partial = 0, f.partial[:0]
+			continue
+		}
+		f.read(f.file, &f.partial) // written just before the rename
+		f.line(f.partial)
+		f.close()
+	}
+}
+
+func (f *Follower) path(index int) string {
+	return filepath.Join(f.dir, engineLog+strconv.Itoa(index))
+}
+
+func (f *Follower) open() bool {
+	f.file = openLog(f.path(0))
+	f.offset, f.partial = 0, f.partial[:0]
+	return f.file != nil
+}
+
+func (f *Follower) close() {
+	if f.file != nil {
+		f.file.Close()
+		f.file = nil
+	}
+}
+
+// openLog opens a regular file without following a symlink.
+func openLog(path string) *os.File {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil
+	}
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		file.Close()
+		return nil
+	}
+	return file
+}
+
+// read handles every complete line up to the end of the file and returns the
+// number of bytes read. An unfinished line stays in partial.
+func (f *Follower) read(source io.Reader, partial *[]byte) int64 {
+	var total int64
+	buffer := make([]byte, 64<<10)
+	for {
+		n, err := source.Read(buffer)
+		total += int64(n)
+		for data := buffer[:n]; len(data) > 0; {
+			end := bytes.IndexByte(data, '\n')
+			chunk := data
+			if end >= 0 {
+				chunk = data[:end]
+			}
+			*partial = append(*partial, chunk[:min(len(chunk), maxLine-len(*partial))]...)
+			if end < 0 {
+				break
+			}
+			f.line(*partial)
+			*partial = (*partial)[:0]
+			data = data[end+1:]
+		}
+		if err != nil || n == 0 {
+			return total
+		}
+	}
+}
+
+func (f *Follower) line(line []byte) {
+	if !containsAny(line, markers) || containsAny(line, progress) {
+		return
+	}
+	if f.seen != nil {
+		if f.seen[string(line)] {
+			return
+		}
+		f.seen[string(line)] = true
+	}
+	// The writer reports its own failures.
+	_, _ = f.out.Write(append(append([]byte(nil), line...), '\n'))
+}

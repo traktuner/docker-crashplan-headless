@@ -31,6 +31,7 @@ import (
 	"github.com/traktuner/crashplan-headless/internal/sources"
 	"github.com/traktuner/crashplan-headless/internal/statefile"
 	"github.com/traktuner/crashplan-headless/internal/supervise"
+	"github.com/traktuner/crashplan-headless/internal/synclog"
 	"github.com/traktuner/crashplan-headless/internal/ui"
 )
 
@@ -176,6 +177,14 @@ func run() error {
 		return err
 	}
 	defer console.Close()
+	// Keeps why a manifest sync started, longer than the engine's own logs do.
+	logDir := filepath.Join(filepath.Dir(cfg.StateDir), "log")
+	syncEvents, err := logx.OpenRotating(filepath.Join(logDir, "cph-sync"), "sync-events.log", 2<<20, 3)
+	if err != nil {
+		logger.Warn("sync_event_log_unavailable")
+	} else {
+		defer syncEvents.Close()
+	}
 	restoreRoots, err := restore.NewDestinations(cfg.RestoreRoots)
 	if err != nil {
 		return config.ErrConfiguration
@@ -282,7 +291,18 @@ func run() error {
 		serve(web, server.WebHandler(), cfg.TLSCert != "")
 	}
 	logger.Info("control_ready", "mode", cfg.Mode)
+	// Stopped only after the engine, so that its last lines are kept.
+	followCtx, stopFollow := context.WithCancel(context.Background())
+	followed := make(chan struct{})
+	go func() {
+		defer close(followed)
+		if syncEvents != nil {
+			synclog.New(logDir, syncEvents, syncEvents.Paths()).Run(followCtx, 5*time.Second)
+		}
+	}()
 	err = runtime.Run(ctx)
+	stopFollow()
+	<-followed
 	cancel()
 	wg.Wait()
 	return err
