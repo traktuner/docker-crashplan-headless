@@ -3,6 +3,7 @@ package synclog
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -150,6 +151,9 @@ func TestKeepsEveryWayTheEngineResetsItsTransactionLog(t *testing.T) {
 		"SYNC::BS-2>1: TX-SERVER: NO MATCH; marking as validated",
 		"SYNC::BT-1>2: Caught ClearTxLogException exception!, Clearing TX Log",
 		"x - Clearing TXLog to trigger sync.",
+		"SYNC::BS-2>1: Force replace manifest.",
+		"COMPACT:: foundDups=false, setting replaceManifest, archiveGuid=1",
+		"Setting REPLACE MANIFEST INDICATOR to true, /x",
 	}
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "service.log.0"), 0, strings.Join(triggers, "\n")+"\n")
@@ -227,12 +231,79 @@ func TestStopDoesNotWaitForAStalledDisk(t *testing.T) {
 	write(t, filepath.Join(dir, "service.log.0"), 0, valid+"\n")
 	out := stalled{release: make(chan struct{})}
 	defer close(out.release)
-	stop := start(dir, out, nil, time.Hour, 20*time.Millisecond)
+	open := func() (io.WriteCloser, []string, error) { return out, nil, nil }
+	returnsSoon(t, start(dir, open, time.Hour, 20*time.Millisecond))
+}
+
+func returnsSoon(t *testing.T, call func()) {
+	t.Helper()
 	returned := make(chan struct{})
-	go func() { stop(); close(returned) }()
+	go func() { call(); close(returned) }()
 	select {
 	case <-returned:
 	case <-time.After(5 * time.Second):
-		t.Fatal("stop waits for the writer")
+		t.Fatal("blocked on the sync log")
 	}
+}
+
+func TestNeitherStartNorStopWaitForASlowOpen(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	var stop func()
+	returnsSoon(t, func() {
+		stop = start(t.TempDir(), func() (io.WriteCloser, []string, error) {
+			<-release
+			return nil, nil, io.ErrClosedPipe
+		}, time.Hour, 20*time.Millisecond)
+	})
+	returnsSoon(t, stop)
+}
+
+func TestRolloversBeforeTheFirstReadLoseNothing(t *testing.T) {
+	dir := t.TempDir()
+	current := filepath.Join(dir, "service.log.0")
+	var out bytes.Buffer
+	follower := New(dir, &out, nil)
+	defer follower.close()
+	follower.catchUp() // the engine has not written yet
+	write(t, current, os.O_APPEND, valid+"\n")
+	rotate(t, dir)
+	write(t, current, os.O_APPEND, told+"\n")
+	rotate(t, dir)
+	write(t, current, os.O_APPEND, replaced+"\n")
+	follower.poll()
+	expect(t, &out, valid, told, replaced)
+}
+
+func TestACutOffSavedLineDoesNotSwallowTheNext(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "service.log.0"), 0, valid+"\n", told+"\n")
+	kept := filepath.Join(dir, "sync-events.log")
+	write(t, kept, 0, valid+"\n", told[:30])
+	want := valid + "\n" + told[:30] + "\n" + told + "\n"
+	for restart := 0; restart < 2; restart++ {
+		out, err := os.OpenFile(kept, os.O_WRONLY|os.O_APPEND, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		follower := New(dir, out, []string{kept})
+		follower.catchUp()
+		follower.close()
+		out.Close()
+		if got, _ := os.ReadFile(kept); string(got) != want {
+			t.Fatalf("restart %d saved:\n%s", restart, got)
+		}
+	}
+}
+
+func TestReadsNoMoreOfASavedFileThanItCanHaveWritten(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "service.log.0"), 0, told+"\n")
+	kept := filepath.Join(dir, "sync-events.log")
+	write(t, kept, 0, strings.Repeat("filler\n", keptLimit/7+1), told+"\n")
+	var out bytes.Buffer
+	follower := New(dir, &out, []string{kept})
+	defer follower.close()
+	follower.catchUp()
+	expect(t, &out, told)
 }

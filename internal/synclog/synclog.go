@@ -21,6 +21,8 @@ const (
 	maxLine   = 16 << 10
 	// The vendor default keeps two rolled files; a raised count is read too.
 	maxRolled = 20
+	// More than one saved file can hold, whatever a file on disk claims.
+	keptLimit = 4 << 20
 )
 
 // markers are the engine's own texts for the ways into and out of a sync.
@@ -30,6 +32,9 @@ const (
 var markers = split(
 	"SYNC:: ",
 	"REPLACE MANIFEST",
+	// Why the target side asks for a replace.
+	"Force replace manifest",
+	"setting replaceManifest",
 	"RESUMING replace manifest",
 	"Resume point found but INCORRECT",
 	"RESUME Replacing source bmf",
@@ -93,18 +98,22 @@ func New(logDir string, out io.Writer, kept []string) *Follower {
 	return &Follower{dir: logDir, out: out, kept: kept}
 }
 
-// Start follows the engine logs in the background and owns out. The returned
-// stop waits a short time for the last lines: a stalled disk must not hold up
-// the exit of the service.
-func Start(logDir string, out io.WriteCloser, kept []string) (stop func()) {
-	return start(logDir, out, kept, 5*time.Second, 5*time.Second)
+// Start opens the output and follows the engine logs, both in the background:
+// a stalled disk must hold up neither the start nor the exit of the service.
+// The returned stop waits a short time for the last lines.
+func Start(logDir string, open func() (out io.WriteCloser, kept []string, err error)) (stop func()) {
+	return start(logDir, open, 5*time.Second, 5*time.Second)
 }
 
-func start(logDir string, out io.WriteCloser, kept []string, every, wait time.Duration) func() {
+func start(logDir string, open func() (io.WriteCloser, []string, error), every, wait time.Duration) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		out, kept, err := open()
+		if err != nil {
+			return // open reports it
+		}
 		defer out.Close()
 		New(logDir, out, kept).Run(ctx, every)
 	}()
@@ -141,9 +150,10 @@ func (f *Follower) Run(ctx context.Context, every time.Duration) {
 func (f *Follower) catchUp() {
 	f.seen = map[[sha256.Size]byte]bool{}
 	defer func() { f.seen = nil }()
+	f.endCutOffLine()
 	for _, path := range f.kept {
 		if file := openLog(path); file != nil {
-			scanner := bufio.NewScanner(file)
+			scanner := bufio.NewScanner(io.LimitReader(file, keptLimit))
 			scanner.Buffer(nil, 2*maxLine)
 			for scanner.Scan() {
 				f.seen[sha256.Sum256(scanner.Bytes())] = true
@@ -153,6 +163,27 @@ func (f *Follower) catchUp() {
 	}
 	f.follow(f.generations(maxRolled))
 	f.poll()
+}
+
+// endCutOffLine completes a line that a crash cut off in the saved file, so
+// that the next one does not run into it.
+func (f *Follower) endCutOffLine() {
+	if len(f.kept) == 0 {
+		return
+	}
+	file := openLog(f.kept[0])
+	if file == nil {
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || info.Size() == 0 {
+		return
+	}
+	last := make([]byte, 1)
+	if _, err := file.ReadAt(last, info.Size()-1); err == nil && last[0] != '\n' {
+		_, _ = f.out.Write([]byte("\n"))
+	}
 }
 
 // generations opens service.log.0 to .last, newest first, before any of them
@@ -199,7 +230,8 @@ func (f *Follower) follow(files []*os.File) {
 // poll reads what was added and moves on after a rollover.
 func (f *Follower) poll() {
 	if f.file == nil {
-		f.follow(f.generations(0))
+		// Nothing was read yet, so every generation is new.
+		f.follow(f.generations(maxRolled))
 	}
 	for f.file != nil {
 		f.offset += f.read(f.file, &f.partial)
@@ -220,6 +252,7 @@ func (f *Follower) poll() {
 		}
 		f.read(f.file, &f.partial) // written just before the rename
 		f.line(f.partial)
+		f.partial = f.partial[:0]
 		// Everything newer than the held file is unread. If it is gone, that
 		// is every file.
 		newer := maxRolled
@@ -229,8 +262,12 @@ func (f *Follower) poll() {
 				break
 			}
 		}
+		files := f.generations(newer)
+		if len(files) == 0 {
+			return // keep the held file, the next poll looks again
+		}
 		f.close()
-		f.follow(f.generations(newer))
+		f.follow(files)
 	}
 }
 

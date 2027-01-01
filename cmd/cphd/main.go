@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -177,12 +178,6 @@ func run() error {
 		return err
 	}
 	defer console.Close()
-	// Keeps why a manifest sync started, longer than the engine's own logs do.
-	logDir := filepath.Join(filepath.Dir(cfg.StateDir), "log")
-	syncEvents, err := logx.OpenRotating(filepath.Join(logDir, "cph-sync"), "sync-events.log", 2<<20, 3)
-	if err != nil {
-		logger.Warn("sync_event_log_unavailable")
-	}
 	restoreRoots, err := restore.NewDestinations(cfg.RestoreRoots)
 	if err != nil {
 		return config.ErrConfiguration
@@ -289,11 +284,17 @@ func run() error {
 		serve(web, server.WebHandler(), cfg.TLSCert != "")
 	}
 	logger.Info("control_ready", "mode", cfg.Mode)
+	// Keeps why a manifest sync started, longer than the engine's own logs do.
 	// Stopped only after the engine, so that its last lines are kept.
-	stopSyncLog := func() {}
-	if syncEvents != nil {
-		stopSyncLog = synclog.Start(logDir, syncEvents, syncEvents.Paths())
-	}
+	logDir := filepath.Join(filepath.Dir(cfg.StateDir), "log")
+	stopSyncLog := synclog.Start(logDir, func() (io.WriteCloser, []string, error) {
+		events, err := logx.OpenRotating(filepath.Join(logDir, "cph-sync"), "sync-events.log", 2<<20, 3)
+		if err != nil {
+			logger.Warn("sync_event_log_unavailable")
+			return nil, nil, err
+		}
+		return events, events.Paths(), nil
+	})
 	err = runtime.Run(ctx)
 	stopSyncLog()
 	cancel()
