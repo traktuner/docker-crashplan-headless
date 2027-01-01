@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestVendorConsoleIsPrivateAndRotatedWithoutParsingBodies(t *testing.T) {
@@ -73,5 +75,48 @@ func TestRotationDoesNotUnlinkAnUnsafeExistingBackup(t *testing.T) {
 	}
 	if _, err := os.Lstat(backup); err != nil {
 		t.Fatal("rotation removed unsafe existing path")
+	}
+}
+
+func TestRotatingLogKeepsEachRecordInOneFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "events")
+	writer, err := OpenRotating(dir, "events.log", 10, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []string{"first\n", "second\n"} {
+		if _, err := writer.Write([]byte(record)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writer.Close()
+	for name, want := range map[string]string{"events.log.1": "first\n", "events.log": "second\n"} {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || string(raw) != want {
+			t.Fatalf("%s: %q, %v", name, raw, err)
+		}
+	}
+}
+
+func TestRotatingLogRefusesAFifoWithoutBlocking(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "events")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(dir, "events.log"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := OpenRotating(dir, "events.log", 10, 2)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("fifo opened as log")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("open blocked on a fifo")
 	}
 }

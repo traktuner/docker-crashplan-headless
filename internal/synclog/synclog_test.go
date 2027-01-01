@@ -14,8 +14,10 @@ const (
 	valid    = "[12.30.26 02:53:48.001 INFO  x BackupClientV1] SYNC:: Manifest validation failed. txValid=false, replace=true"
 	told     = "[12.30.26 02:53:48.002 WARN  x BackupClientV1] SYNC:: Remote server told us to replace our local manifest files!!"
 	replaced = "[12.30.26 10:28:05.000 INFO  x SourceSyncHandler] BackupFileHistoriesMessage: After replace of FMF."
-	noisy    = "[12.30.26 10:35:31.000 INFO  x SourceSyncHandler] SYNC:: BlockManifestDataMessage: Accepting block manifest - done=false"
-	other    = "[12.30.26 10:35:32.000 INFO  x Other] nothing to see"
+	// Every sync handler line starts with "SYNC::<ids>:", also the per-message ones.
+	noisy = "[12.30.26 10:35:31.000 INFO  x SourceSyncHandler] SYNC::BT-1>2: BlockManifestDataMessage: Accepting block manifest - done=false"
+	batch = "[12.30.26 10:35:31.500 INFO  x TargetSyncHandler] SYNC::BS-2>1: Sending batch of blocks - read(ms)=1"
+	other = "[12.30.26 10:35:32.000 INFO  x Other] nothing to see"
 )
 
 func write(t *testing.T, path string, mode int, lines ...string) {
@@ -44,7 +46,7 @@ func expect(t *testing.T, got *bytes.Buffer, lines ...string) {
 func TestCatchUpKeepsTriggersOldestFirstAndDropsProgress(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "service.log.2"), 0, valid+"\n", other+"\n")
-	write(t, filepath.Join(dir, "service.log.1"), 0, told+"\n", noisy+"\n")
+	write(t, filepath.Join(dir, "service.log.1"), 0, told+"\n", noisy+"\n", batch+"\n")
 	write(t, filepath.Join(dir, "service.log.0"), 0, other+"\n", replaced+"\n")
 	var out bytes.Buffer
 	follower := New(dir, &out, nil)
@@ -135,4 +137,102 @@ func TestRunReadsTheLastLinesWhenStopped(t *testing.T) {
 	cancel()
 	<-done
 	expect(t, &out, valid)
+}
+
+func TestKeepsEveryWayTheEngineResetsItsTransactionLog(t *testing.T) {
+	triggers := []string{
+		"SYNC::BT-1>2: FMF repair is needed. Clearing Tx and resetting resume point. x",
+		"SYNC::BT-1>2: BlockManifestDataMessage: BlockManifestRuntimeException receiving block manifest data! TxLog cleared",
+		"MM BT-1>2: CLEARING MANIFEST",
+		"BC BT-1>2: Sending CLEAR MANIFEST!!!",
+		"BC BT-1>2: REPLACE MANIFEST CALLED!",
+		"SYNC::BT-1>2: TX-CLIENT: NO MATCH; CLEARING TX.",
+		"SYNC::BS-2>1: TX-SERVER: NO MATCH; marking as validated",
+		"SYNC::BT-1>2: Caught ClearTxLogException exception!, Clearing TX Log",
+		"x - Clearing TXLog to trigger sync.",
+	}
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "service.log.0"), 0, strings.Join(triggers, "\n")+"\n")
+	var out bytes.Buffer
+	follower := New(dir, &out, nil)
+	defer follower.close()
+	follower.catchUp()
+	expect(t, &out, triggers...)
+}
+
+// rotate does what the vendor's log4j does with two rolled files.
+func rotate(t *testing.T, dir string) {
+	t.Helper()
+	name := func(i string) string { return filepath.Join(dir, "service.log."+i) }
+	_ = os.Rename(name("1"), name("2"))
+	if err := os.Rename(name("0"), name("1")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTwoRolloversBetweenPollsLoseNothing(t *testing.T) {
+	dir := t.TempDir()
+	current := filepath.Join(dir, "service.log.0")
+	write(t, current, 0, valid+"\n")
+	var out bytes.Buffer
+	follower := New(dir, &out, nil)
+	defer follower.close()
+	follower.catchUp()
+	rotate(t, dir)
+	write(t, current, os.O_APPEND, told+"\n")
+	rotate(t, dir)
+	write(t, current, os.O_APPEND, replaced+"\n")
+	follower.poll()
+	follower.poll()
+	expect(t, &out, valid, told, replaced)
+}
+
+type rolloverOnFirstWrite struct {
+	bytes.Buffer
+	then func()
+}
+
+func (w *rolloverOnFirstWrite) Write(p []byte) (int, error) {
+	if w.then != nil {
+		w.then()
+		w.then = nil
+	}
+	return w.Buffer.Write(p)
+}
+
+func TestRolloverDuringCatchUpLosesNothing(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "service.log.2"), 0, valid+"\n")
+	write(t, filepath.Join(dir, "service.log.1"), 0, told+"\n")
+	write(t, filepath.Join(dir, "service.log.0"), 0, replaced+"\n")
+	out := &rolloverOnFirstWrite{}
+	out.then = func() {
+		rotate(t, dir)
+		write(t, filepath.Join(dir, "service.log.0"), 0, "SYNC:: new\n")
+	}
+	follower := New(dir, out, nil)
+	defer follower.close()
+	follower.catchUp()
+	follower.poll()
+	expect(t, &out.Buffer, valid, told, replaced, "SYNC:: new")
+}
+
+type stalled struct{ release chan struct{} }
+
+func (s stalled) Write(p []byte) (int, error) { <-s.release; return len(p), nil }
+func (s stalled) Close() error                { <-s.release; return nil }
+
+func TestStopDoesNotWaitForAStalledDisk(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "service.log.0"), 0, valid+"\n")
+	out := stalled{release: make(chan struct{})}
+	defer close(out.release)
+	stop := start(dir, out, nil, time.Hour, 20*time.Millisecond)
+	returned := make(chan struct{})
+	go func() { stop(); close(returned) }()
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop waits for the writer")
+	}
 }

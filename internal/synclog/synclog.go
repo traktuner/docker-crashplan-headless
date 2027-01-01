@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"io"
 	"os"
 	"path/filepath"
@@ -23,8 +24,11 @@ const (
 )
 
 // markers are the engine's own texts for the ways into and out of a sync.
+// The sync handlers start every line with "SYNC::<ids>:", also the ones per
+// message, so only exact texts are listed. "SYNC:: " with the space starts the
+// validation results and replace decisions.
 var markers = split(
-	"SYNC::",
+	"SYNC:: ",
 	"REPLACE MANIFEST",
 	"RESUMING replace manifest",
 	"Resume point found but INCORRECT",
@@ -33,9 +37,14 @@ var markers = split(
 	"Truncating source bmf",
 	"Clearing source bmf",
 	"After replace of",
-	// What empties the local transaction log, which leads to a replace.
+	// What empties the transaction log or a manifest, which leads to a replace.
 	"TX-CLIENT: NO MATCH",
+	"TX-SERVER: NO MATCH",
 	"ClearTxLog",
+	"CLEARING MANIFEST",
+	"CLEAR MANIFEST",
+	"BlockManifestRuntimeException",
+	"FMF repair is needed",
 	"Last FileId match FAILED",
 	"File verification FAILED",
 	"Clearing TXLog to trigger sync",
@@ -47,9 +56,6 @@ var markers = split(
 	"SHUTDOWN::",
 )
 
-// progress lines come once per message, hundreds of thousands in one replace.
-var progress = split("Accepting block manifest", "Accepting backup files")
-
 func split(texts ...string) [][]byte {
 	out := make([][]byte, len(texts))
 	for i, text := range texts {
@@ -58,9 +64,9 @@ func split(texts ...string) [][]byte {
 	return out
 }
 
-func containsAny(line []byte, texts [][]byte) bool {
-	for _, text := range texts {
-		if bytes.Contains(line, text) {
+func relevant(line []byte) bool {
+	for _, marker := range markers {
+		if bytes.Contains(line, marker) {
 			return true
 		}
 	}
@@ -72,8 +78,9 @@ type Follower struct {
 	dir  string
 	out  io.Writer
 	kept []string
-	// seen holds the lines that are already saved, only during the first pass.
-	seen     map[string]bool
+	// seen holds digests of the saved lines, only during the first pass. It is
+	// bounded by the size of the output files.
+	seen     map[[sha256.Size]byte]bool
 	file     *os.File
 	offset   int64
 	partial  []byte
@@ -84,6 +91,30 @@ type Follower struct {
 // so that a restart does not save their lines again.
 func New(logDir string, out io.Writer, kept []string) *Follower {
 	return &Follower{dir: logDir, out: out, kept: kept}
+}
+
+// Start follows the engine logs in the background and owns out. The returned
+// stop waits a short time for the last lines: a stalled disk must not hold up
+// the exit of the service.
+func Start(logDir string, out io.WriteCloser, kept []string) (stop func()) {
+	return start(logDir, out, kept, 5*time.Second, 5*time.Second)
+}
+
+func start(logDir string, out io.WriteCloser, kept []string, every, wait time.Duration) func() {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer out.Close()
+		New(logDir, out, kept).Run(ctx, every)
+	}()
+	return func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(wait):
+		}
+	}
 }
 
 // Run reads until ctx ends, then once more for the engine's last lines.
@@ -108,34 +139,69 @@ func (f *Follower) Run(ctx context.Context, every time.Duration) {
 
 // catchUp reads what the engine logs still hold, oldest first.
 func (f *Follower) catchUp() {
-	f.seen = map[string]bool{}
+	f.seen = map[[sha256.Size]byte]bool{}
 	defer func() { f.seen = nil }()
 	for _, path := range f.kept {
 		if file := openLog(path); file != nil {
 			scanner := bufio.NewScanner(file)
 			scanner.Buffer(nil, 2*maxLine)
 			for scanner.Scan() {
-				f.seen[scanner.Text()] = true
+				f.seen[sha256.Sum256(scanner.Bytes())] = true
 			}
 			file.Close()
 		}
 	}
-	// Hold the current file first: a rollover during the pass then cannot lose it.
-	f.open()
-	for index := maxRolled; index > 0; index-- {
-		if file := openLog(f.path(index)); file != nil {
-			var partial []byte
-			f.read(file, &partial)
-			f.line(partial)
-			file.Close()
-		}
-	}
+	f.follow(f.generations(maxRolled))
 	f.poll()
 }
 
-// poll reads what was added and moves on to the new file after a rollover.
+// generations opens service.log.0 to .last, newest first, before any of them
+// is read: a rollover meanwhile then only renames files that are already held.
+func (f *Follower) generations(last int) []*os.File {
+	var files []*os.File
+	var infos []os.FileInfo
+next:
+	for index := 0; index <= last; index++ {
+		file := openLog(f.path(index))
+		if file == nil {
+			continue
+		}
+		info, err := file.Stat()
+		if err != nil {
+			file.Close()
+			continue
+		}
+		for _, other := range infos {
+			if os.SameFile(info, other) {
+				file.Close()
+				continue next
+			}
+		}
+		files, infos = append(files, file), append(infos, info)
+	}
+	return files
+}
+
+// follow reads the older files completely and stays on the newest.
+func (f *Follower) follow(files []*os.File) {
+	for index := len(files) - 1; index > 0; index-- {
+		var partial []byte
+		f.read(files[index], &partial)
+		f.line(partial)
+		files[index].Close()
+	}
+	f.file, f.offset, f.partial = nil, 0, f.partial[:0]
+	if len(files) > 0 {
+		f.file = files[0]
+	}
+}
+
+// poll reads what was added and moves on after a rollover.
 func (f *Follower) poll() {
-	for f.file != nil || f.open() {
+	if f.file == nil {
+		f.follow(f.generations(0))
+	}
+	for f.file != nil {
 		f.offset += f.read(f.file, &f.partial)
 		current, err := os.Lstat(f.path(0))
 		held, heldErr := f.file.Stat()
@@ -154,18 +220,22 @@ func (f *Follower) poll() {
 		}
 		f.read(f.file, &f.partial) // written just before the rename
 		f.line(f.partial)
+		// Everything newer than the held file is unread. If it is gone, that
+		// is every file.
+		newer := maxRolled
+		for index := 1; index <= maxRolled; index++ {
+			if info, err := os.Lstat(f.path(index)); err == nil && os.SameFile(info, held) {
+				newer = index - 1
+				break
+			}
+		}
 		f.close()
+		f.follow(f.generations(newer))
 	}
 }
 
 func (f *Follower) path(index int) string {
 	return filepath.Join(f.dir, engineLog+strconv.Itoa(index))
-}
-
-func (f *Follower) open() bool {
-	f.file = openLog(f.path(0))
-	f.offset, f.partial = 0, f.partial[:0]
-	return f.file != nil
 }
 
 func (f *Follower) close() {
@@ -217,14 +287,8 @@ func (f *Follower) read(source io.Reader, partial *[]byte) int64 {
 }
 
 func (f *Follower) line(line []byte) {
-	if !containsAny(line, markers) || containsAny(line, progress) {
+	if !relevant(line) || f.seen != nil && f.seen[sha256.Sum256(line)] {
 		return
-	}
-	if f.seen != nil {
-		if f.seen[string(line)] {
-			return
-		}
-		f.seen[string(line)] = true
 	}
 	// The writer reports its own failures.
 	_, _ = f.out.Write(append(append([]byte(nil), line...), '\n'))

@@ -182,8 +182,6 @@ func run() error {
 	syncEvents, err := logx.OpenRotating(filepath.Join(logDir, "cph-sync"), "sync-events.log", 2<<20, 3)
 	if err != nil {
 		logger.Warn("sync_event_log_unavailable")
-	} else {
-		defer syncEvents.Close()
 	}
 	restoreRoots, err := restore.NewDestinations(cfg.RestoreRoots)
 	if err != nil {
@@ -292,17 +290,12 @@ func run() error {
 	}
 	logger.Info("control_ready", "mode", cfg.Mode)
 	// Stopped only after the engine, so that its last lines are kept.
-	followCtx, stopFollow := context.WithCancel(context.Background())
-	followed := make(chan struct{})
-	go func() {
-		defer close(followed)
-		if syncEvents != nil {
-			synclog.New(logDir, syncEvents, syncEvents.Paths()).Run(followCtx, 5*time.Second)
-		}
-	}()
+	stopSyncLog := func() {}
+	if syncEvents != nil {
+		stopSyncLog = synclog.Start(logDir, syncEvents, syncEvents.Paths())
+	}
 	err = runtime.Run(ctx)
-	stopFollow()
-	<-followed
+	stopSyncLog()
 	cancel()
 	wg.Wait()
 	return err
