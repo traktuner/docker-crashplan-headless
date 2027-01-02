@@ -12,8 +12,8 @@
   },
   "engines": {"node": ">=24.0.0"},
   "dependencies": {
-    "@tanstack/react-query": "5.108.9",
-    "@tanstack/react-virtual": "3.15.4",
+    "@tanstack/react-query": "5.109.0",
+    "@tanstack/react-virtual": "3.15.5",
     "lossless-json": "4.3.4",
     "lucide-react": "1.98.0",
     "react": "19.3.1",
